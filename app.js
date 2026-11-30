@@ -6,7 +6,7 @@
  */
 (() => {
   'use strict'
-  const VERSION_APP = 'rr-v7'   // igual que VERSION en sw.js
+  const VERSION_APP = 'rr-v8'   // igual que VERSION en sw.js
   const CLAVE = 'rr-estado-v1'
   const DIAS = ['', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb']
   const DIAS_LARGO = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado']
@@ -121,10 +121,42 @@
     avisar(mismo ? `✅ Ruta actualizada (${r.visitas.length} visitas).${pendientes ? ' Tus registros siguen guardados.' : ''}` : '✅ Ruta cargada.')
     arrancar()
   }
+  /** Pedidos del día (un archivo para todo el grupo): se queda solo con los clientes de esta ruta */
+  function usarPedidos(d) {
+    if (!E.ruta) throw new Error('Primero cargá tu ruta; después, el archivo de pedidos.')
+    if (!d.reparto || !Array.isArray(d.pedidos)) throw new Error('Al archivo de pedidos le faltan datos. Pedile a la oficina que lo genere de nuevo.')
+    const mios = new Set(E.ruta.visitas.map(v => v.cliente))
+    const mapa = {}
+    for (const p of d.pedidos) if (mios.has(p.cliente)) mapa[p.cliente] = (p.fleteros || []).map(String)
+    E.pedidos = { reparto: d.reparto, generado: d.generado, fleteros: d.fleteros || {}, mapa }
+    guardar()
+    const n = Object.keys(mapa).length
+    avisar(`🚚 Pedidos del ${fechaCorta(d.reparto)}: ${n ? `${n} ${n === 1 ? 'cliente tuyo tiene' : 'clientes tuyos tienen'} pedido` : 'ninguno de tus clientes tiene pedido'}.`, 5000)
+    if (E.sesion?.fecha === hoy()) {
+      const dow = new Date(d.reparto + 'T12:00').getDay()
+      if (dow >= 1 && dow <= 6 && d.reparto >= isoFecha(fechaDelDia(1)) && d.reparto <= isoFecha(fechaDelDia(6))) diaVista = dow
+    }
+    arrancar()
+  }
+  /** La tarjetita del pedido para una visita en esa fecha ('' si no tiene) */
+  function chipPedido(v, fecha) {
+    const P = E.pedidos
+    if (!P || P.reparto !== fecha || !P.mapa[v.cliente]) return ''
+    const fl = P.mapa[v.cliente].map(c => {
+      const x = P.fleteros[c] || {}
+      const tel = String(x.telefono || '').replace(/\D/g, '')
+      return `Fletero ${esc(c)}${x.nombre ? ' ' + esc(x.nombre) : ''}${tel ? ` · <a href="tel:${tel}">📞 Llamar</a>` : ''}`
+    }).join(' · ')
+    return `<div class="chip-pedido">🚚 ${fecha === hoy() ? 'Pedido hoy' : 'Pedido en reparto'} · ${fl}</div>`
+  }
   async function leerArchivo(input, errEl) {
     const f = input.files?.[0]; input.value = ''
     if (!f) return
-    try { usarRuta(validarRuta(JSON.parse(await f.text()))) }
+    try {
+      const d = JSON.parse(await f.text())
+      if (d?.tipo === 'logicom-pedidos') usarPedidos(d)
+      else usarRuta(validarRuta(d))
+    }
     catch (e) { const m = e instanceof SyntaxError ? 'No se pudo leer el archivo. ¿Es el que mandó la oficina?' : e.message; if (errEl) errEl.textContent = m; else avisar('⚠️ ' + m, 6000) }
   }
 
@@ -285,6 +317,8 @@
     } else {
       empresaTxt = `<p class="aviso-dia">${pasado ? '👀 Día pasado: solo para mirar.' : '📅 Día que viene: vas a poder marcar ese día.'}${esDiaEmpresa(fecha) ? ' 🏢 Ese día venís a la empresa.' : ''}</p>`
     }
+    const conPedido = visitas.filter(v => chipPedido(v, fecha)).length
+    if (conPedido) empresaTxt += `<p class="aviso-dia">🚚 ${conPedido} ${conPedido === 1 ? 'cliente tiene' : 'clientes tienen'} pedido ${esHoy ? 'hoy' : 'ese día'}: pasá a armar la góndola.</p>`
     $('resumen').innerHTML = `
       <div class="dato"><b>${hechas}/${visitas.length}</b><span>visitas</span></div>
       <div class="dato"><b>${textoHoras(minReal)}</b><span>de ${textoHoras(minPed)}</span></div>
@@ -299,7 +333,7 @@
       let t = ''
       if (v.turno !== turnoAnt) { t = v.turno || turnoAnt ? `<h2 class="turno">${esc(v.turno || 'SIN TURNO')}</h2>` : ''; turnoAnt = v.turno }
       const mapa = v.lat != null ? `<a href="https://www.google.com/maps/search/?api=1&query=${v.lat},${v.lng}" target="_blank" rel="noopener">🗺️ Mapa</a>` : ''
-      const cab = `${supervision && v.repositor ? `<span class="chip-rep">👤 ${esc(v.repositor)}</span>` : ''}<h3>${esc(v.nombre)}</h3><div class="dir">${esc(v.direccion || '')} ${mapa}</div>`
+      const cab = `${supervision && v.repositor ? `<span class="chip-rep">👤 ${esc(v.repositor)}</span>` : ''}<h3>${esc(v.nombre)}</h3><div class="dir">${esc(v.direccion || '')} ${mapa}</div>${chipPedido(v, fecha)}`
       let clase = '', cuerpo = ''
       if (!reg) {
         const estado = pasado ? '<span class="etiqueta">Sin registrar</span>' : `<span class="etiqueta">${horasPedidas(v.horas)}</span>`
