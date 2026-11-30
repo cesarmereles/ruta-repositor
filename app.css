@@ -89,6 +89,10 @@ input, textarea {
   border-radius: var(--radio); padding: .8rem; display: flex; flex-direction: column; gap: .5rem;
 }
 .carta h3 { margin: 0; font-size: 1rem; }
+.filtro-rep { display: flex; flex-direction: row; justify-content: flex-start; align-items: center; gap: .5rem; padding: 8px 16px; background: var(--carta); border-bottom: 1px solid var(--borde); font-weight: 600; font-size: .9rem; }
+.filtro-rep[hidden] { display: none; }
+.filtro-rep select { flex: 1; min-height: 44px; padding: .4rem .6rem; border: 1px solid var(--borde); border-radius: 10px; background: var(--carta); color: inherit; font: inherit; }
+.chip-rep { display: inline-block; align-self: flex-start; width: fit-content; margin-bottom: .2rem; padding: .1rem .5rem; border-radius: 999px; background: var(--azul); color: #fff; font-size: .72rem; font-weight: 700; letter-spacing: .02em; }
 .carta .dir { font-size: .9rem; color: var(--tenue); display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
 .carta .dir a { color: var(--azul); font-weight: 600; text-decoration: none; padding: .2rem 0; }
 .carta .linea { display: flex; justify-content: space-between; align-items: center; gap: .5rem; font-size: .9rem; flex-wrap: wrap; }

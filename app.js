@@ -6,7 +6,7 @@
  */
 (() => {
   'use strict'
-  const VERSION_APP = 'rr-v6'   // igual que VERSION en sw.js
+  const VERSION_APP = 'rr-v7'   // igual que VERSION en sw.js
   const CLAVE = 'rr-estado-v1'
   const DIAS = ['', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb']
   const DIAS_LARGO = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado']
@@ -18,6 +18,7 @@
   let E = leer()
   let diaVista = null   // 1..6
   let seccion = 'ruta'
+  let filtroRep = ''    // ruta de supervisión: '' = todos los repositores
 
   function leer() {
     let e
@@ -254,9 +255,18 @@
         aria-label="${DIAS_LARGO[d]} ${fechaCorta(f)}${empresa.has(f) ? ', día de empresa' : ''}${extra ? ', feriado' : ''}">${DIAS[d]}<small>${fechaCorta(f)}</small>${empresa.has(f) ? '<span class="ofi">🏢 EMPRESA</span>' : ''}</button>`
     }).join('')
 
+    const supervision = Boolean(r.supervision)
+    $('filtro-rep').hidden = !supervision
+    if (supervision) {
+      const nombres = [...new Set(r.visitas.map(v => v.repositor || ''))].filter(Boolean).sort()
+      if (filtroRep && !nombres.includes(filtroRep)) filtroRep = ''
+      $('f-rep').innerHTML = `<option value="">Todos (${nombres.length})</option>` +
+        nombres.map(n => `<option value="${esc(n)}"${n === filtroRep ? ' selected' : ''}>${esc(n)}</option>`).join('')
+    }
+
     const fecha = isoFecha(fechaDelDia(diaVista))
     const esHoy = fecha === fHoy, pasado = fecha < fHoy
-    const visitas = r.visitas.filter(v => v.dia === diaVista).sort((a, b) => (a.turno > b.turno) - (a.turno < b.turno) || (a.orden ?? 0) - (b.orden ?? 0))
+    const visitas = r.visitas.filter(v => v.dia === diaVista && (!filtroRep || v.repositor === filtroRep)).sort((a, b) => (a.turno > b.turno) - (a.turno < b.turno) || (a.orden ?? 0) - (b.orden ?? 0))
 
     // Resumen del día
     const regs = visitas.map(v => registroDe(fecha, v)).filter(Boolean)
@@ -289,7 +299,7 @@
       let t = ''
       if (v.turno !== turnoAnt) { t = v.turno || turnoAnt ? `<h2 class="turno">${esc(v.turno || 'SIN TURNO')}</h2>` : ''; turnoAnt = v.turno }
       const mapa = v.lat != null ? `<a href="https://www.google.com/maps/search/?api=1&query=${v.lat},${v.lng}" target="_blank" rel="noopener">🗺️ Mapa</a>` : ''
-      const cab = `<h3>${esc(v.nombre)}</h3><div class="dir">${esc(v.direccion || '')} ${mapa}</div>`
+      const cab = `${supervision && v.repositor ? `<span class="chip-rep">👤 ${esc(v.repositor)}</span>` : ''}<h3>${esc(v.nombre)}</h3><div class="dir">${esc(v.direccion || '')} ${mapa}</div>`
       let clase = '', cuerpo = ''
       if (!reg) {
         const estado = pasado ? '<span class="etiqueta">Sin registrar</span>' : `<span class="etiqueta">${horasPedidas(v.horas)}</span>`
@@ -517,6 +527,7 @@
   })
   $('form-novisita').addEventListener('submit', guardarNoVisita)
   $('btn-enviar').addEventListener('click', enviar)
+  $('f-rep').addEventListener('change', e => { filtroRep = e.target.value; pintar() })
   $('dias').addEventListener('click', e => { const b = e.target.closest('.dia'); if (b) { diaVista = +b.dataset.dia; pintar() } })
   $('lista').addEventListener('click', e => {
     const b = e.target.closest('[data-acc]'); if (!b) return
