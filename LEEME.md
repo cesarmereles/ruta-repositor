@@ -14,7 +14,7 @@ y se manda a la oficina como archivo por WhatsApp. En GitHub va **solo el códig
   El archivo lleva TODOS los registros que siguen en el teléfono; Logicom App no duplica (cada uno tiene `uid`).
 
 - Días de empresa: lunes, miércoles y viernes (`oficina.dias` en la ruta). Si cae feriado (`feriados`), pasa al día
-  hábil siguiente (lunes feriado → martes). Ese día la app avisa "🏢 Hoy venís a la empresa: enviá tu registro".
+  hábil siguiente, de lunes a viernes, nunca sábado (lunes feriado → martes; viernes feriado → lunes). Ese día la app avisa "🏢 Hoy venís a la empresa: enviá tu registro".
 - Vencimientos: el repositor carga producto, cantidad y fecha por cliente; los ve con semáforo y los actualiza en cada visita.
   | Etapa | Qué se hace |
   |---|---|

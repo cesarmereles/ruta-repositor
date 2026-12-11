@@ -6,7 +6,7 @@
  */
 (() => {
   'use strict'
-  const VERSION_APP = 'rr-v8'   // igual que VERSION en sw.js
+  const VERSION_APP = 'rr-v8.1'   // igual que VERSION en sw.js
   const CLAVE = 'rr-estado-v1'
   const DIAS = ['', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb']
   const DIAS_LARGO = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado']
@@ -52,21 +52,25 @@
   const diaNombre = iso => DIAS_LARGO[new Date(iso + 'T12:00:00').getDay()]
 
   // ---------- Días de empresa: lunes, miércoles y viernes; si cae feriado, el día hábil siguiente ----------
+  // Hábil = lunes a viernes que no sea feriado: nunca pasa a sábado ni domingo (viernes 25/12 feriado → lunes 28/12, que
+  // ya era de empresa: queda uno solo). Misma regla que rp_dia_empresa() de Logicom App.
   const esFeriado = iso => (E.ruta?.feriados || []).includes(iso)
-  /** Fechas ISO en que va a la empresa en la semana (0 = esta, 1 = la que viene) */
+  /** Fechas ISO en que va a la empresa por los días de la semana indicada (-1 = la anterior, 0 = esta, 1 = la que viene) */
   function diasEmpresa(semana = 0) {
     const res = new Set()
     for (const d of E.ruta?.oficina?.dias || [1, 3, 5]) {
       const f = fechaDelDia(d, semana)
-      while (esFeriado(isoFecha(f)) || f.getDay() === 0) f.setDate(f.getDate() + 1)
+      while (esFeriado(isoFecha(f)) || f.getDay() === 0 || f.getDay() === 6) f.setDate(f.getDate() + 1)
       res.add(isoFecha(f))
     }
     return res
   }
-  const esDiaEmpresa = iso => diasEmpresa(0).has(iso) || diasEmpresa(1).has(iso)
+  /** Días de empresa de la semana anterior, esta y la que viene (un viernes feriado de la anterior cae el lunes de esta) */
+  const diasEmpresaCerca = () => new Set([-1, 0, 1].flatMap(s => [...diasEmpresa(s)]))
+  const esDiaEmpresa = iso => diasEmpresaCerca().has(iso)
   function proximoDiaEmpresa() {
     const h = hoy()
-    return [...diasEmpresa(0), ...diasEmpresa(1)].filter(f => f > h).sort()[0]
+    return [...diasEmpresaCerca()].filter(f => f > h).sort()[0]
   }
   function textoHoras(min) {
     if (min == null) return '—'
@@ -279,7 +283,7 @@
     actualizarBotonEnviar()
 
     // Días (🏢 = va a la empresa)
-    const dowHoy = new Date().getDay(), empresa = diasEmpresa(0)
+    const dowHoy = new Date().getDay(), empresa = diasEmpresaCerca()
     $('dias').innerHTML = [1, 2, 3, 4, 5, 6].map(d => {
       const f = isoFecha(fechaDelDia(d))
       const extra = esFeriado(f) ? ' feriado' : ''
