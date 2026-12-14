@@ -16,6 +16,8 @@ const RUTA_PRUEBA = {
   },
   // Días que el repositor va a la empresa (1 lunes … 6 sábado). Si cae feriado, pasa al día hábil siguiente.
   oficina: { whatsapp: '', dias: [1, 3, 5] },
+  // Minutos de jornada que se exigen de lunes a viernes no feriado (8:45). Si no viene, la app usa 525.
+  jornada_min: 525,
   feriados: ['2026-11-23', '2026-12-08', '2026-12-25'],
   // Lista para elegir al cargar un vencimiento (también se puede escribir a mano)
   articulos: [
@@ -26,6 +28,15 @@ const RUTA_PRUEBA = {
     { codigo: 'P005', descripcion: 'TURRON DE MANI X 25G (PRUEBA)' },
     { codigo: 'P006', descripcion: 'BARRITA CEREAL FRUTILLA X 23G (PRUEBA)' }
   ],
+  // Freezers de la empresa en cada cliente (inventados): código de cliente como texto → lista. Para probar la limpieza:
+  // lunes 90001 (dos freezers) y viernes 90014 (uno).
+  freezers: {
+    '90001': [
+      { serie: 'PRUEBA-0001', modelo: '88886', modelo_nombre: 'Freezer 4 Canastos' },
+      { serie: 'PRUEBA-0002', modelo: '88889', modelo_nombre: 'Freezer Vertical' }
+    ],
+    '90014': [{ serie: 'PRUEBA-0003', modelo: '88885', modelo_nombre: 'Freezer 3 Canastos' }]
+  },
   motivos: ['Negocio cerrado', 'No está el titular', 'No me dejaron reponer', 'Sin mercadería para reponer', 'Otro'],
   visitas: [
     // dia: 1 lunes … 6 sábado · horas = horas pedidas en el punto de venta

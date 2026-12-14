@@ -14,7 +14,45 @@ y se manda a la oficina como archivo por WhatsApp. En GitHub va **solo el códig
   El archivo lleva TODOS los registros que siguen en el teléfono; Logicom App no duplica (cada uno tiene `uid`).
 
 - Días de empresa: lunes, miércoles y viernes (`oficina.dias` en la ruta). Si cae feriado (`feriados`), pasa al día
-  hábil siguiente, de lunes a viernes, nunca sábado (lunes feriado → martes; viernes feriado → lunes). Ese día la app avisa "🏢 Hoy venís a la empresa: enviá tu registro".
+  hábil siguiente = lunes a viernes no feriado, nunca sábado ni domingo (lunes feriado → martes; viernes 25/12 → lunes 28/12,
+  que ya era de empresa: queda uno solo). Misma regla que `rp_dia_empresa()` de Logicom App. Ese día la app avisa "🏢 Hoy venís a la empresa: enviá tu registro".
+- **Mi jornada** (bloque violeta arriba de las visitas, solo en el día de hoy; el usuario de supervisión no tiene jornada):
+  - Se piden **8:45** de lunes a viernes que no sean feriado (`jornada_min` en la ruta, si no viene 525). El sábado se registra pero no se exige.
+    Lo que importa es el total del día; el corte del mediodía es opcional (o de corrido) y no cuenta.
+  - Botones: ▶️ Empezar jornada (🏢 en la empresa los días de empresa, 🚗 en ruta los demás; debajo, uno chico para la otra opción:
+    "🏢 Hoy me pidieron ir a la empresa" o "🚗 Hoy no voy a la empresa", sin observación) → 🚗 Salgo a la ruta (solo si arrancó en la empresa)
+    → 🍽️ Corte del mediodía / ↩️ Vuelvo del corte (una sola vez en el día, opcional, en la empresa o en ruta: al volver queda donde estaba)
+    → ⏹️ Terminar jornada. Cada marca guarda la hora al instante y el GPS después.
+    Se ven las marcas (▶️ 08:00 🏢 · 🚗 09:30 · 🍽️ 13:00–14:00 · ⏹️ 17:45), el reloj de la jornada (sin el corte) y "↩️ Deshacer última marca"
+    (deshace la marca más nueva; deshacer el inicio o el fin de una jornada ya enviada avisa que en la oficina queda la versión enviada
+    hasta que se mande una nueva). No se puede deshacer la salida a la ruta ni la vuelta del corte si ya hay visitas marcadas después.
+  - "▶️ Marcar entrada" en un cliente queda deshabilitado (con el motivo) si no empezó la jornada, si está en la empresa sin salir, en el corte o si ya terminó.
+    "🚫 No" (no visitado) sigue andando. Con una visita abierta no se puede empezar el corte ni terminar la jornada.
+  - Terminar: muestra Jornada H:MM de 8:45 · 🏢 Empresa · 🛒 Clientes · 🚗 Traslados y otros (mismo cálculo que Logicom App) y avisa
+    si hay visitas fuera de la jornada (antes del inicio, después del fin o en el corte).
+    Si el día se exige y faltan más de 5 minutos, la observación es obligatoria. Después se puede cambiar con "✏️ Observación".
+  - **Terminar sin salir a la ruta** (solo empresa: inventario, recepción de mercadería, reunión…): en la empresa, debajo de "🚗 Salgo a la ruta",
+    el botón "⏹️ Terminar sin salir a la ruta" termina la jornada ahí mismo. La observación es obligatoria siempre (aunque llegue a 8:45).
+    Toda la jornada cuenta como 🏢 Empresa (clientes y traslados 0; si hubiera visitas marcadas ese día, van como fuera de la jornada) y las marcas dicen "🏢 Solo empresa". No hay campo nuevo en el archivo:
+    `lugar_inicio` empresa + `salida_empresa` null + `fin` con hora. "↩️ Deshacer última marca" vuelve a "en la empresa".
+  - Si quedó abierta la jornada de un día anterior y todavía no se envió, avisa "quedó sin terminar: avisá en la oficina" (no se cargan horas a mano)
+    y deja empezar la de hoy. Ya enviada no se avisa: la oficina la ve como abierta.
+  - El envío (y "Guardar copia") lleva en `jornadas` TODAS las que siguen en el teléfono, como las visitas: Logicom App no duplica
+    (repositor + fecha). Las no enviadas o cambiadas desde el último envío cuentan en "sin enviar".
+    "Borrar lo ya enviado" borra también las jornadas enviadas de días anteriores (terminadas o abiertas) que no cambiaron después.
+> ⛔ **No publicar rr-v12 en GitHub Pages hasta que la recepción de freezers (etapa 4) esté instalada en el servidor de Logicom App.**
+
+- **Limpieza de freezers** (solo freezers de la empresa que vienen en `freezers` de la ruta; en supervisión no se muestra):
+  - En la carta del cliente, "🧊 Freezers (N)": por freezer, "📷 Antes" y "📷 Después" (miniatura, se puede volver a sacar) y una observación.
+    Solo con la visita en curso (entre Marcar entrada y Marcar salida). No hay avisos de "toca limpiar".
+  - La foto se achica en el teléfono (máx. 1024 px, JPEG 0.7, unas 50–150 KB) y se guarda en IndexedDB (`rr-fotos`), no en localStorage.
+  - Va en el registro como `freezers` (solo las limpiezas sin enviar o cambiadas; foto en base64 sin `data:`). Por foto, `estado_antes`/`estado_despues`:
+    `nueva` (va la foto), `enviada` (ya se mandó: foto `null`) o `falta` (no hay foto). Si una foto no se puede leer del teléfono, va `falta`,
+    la limpieza sigue "sin enviar" y avisa que la saque de nuevo (si es de un día anterior, se manda igual como `falta`).
+  - El archivo se arma de antemano (compartir tiene que salir del toque): si recién cambió algo, "Preparando el archivo… tocá 📲 de nuevo".
+    Si compartir no está permitido, se descarga y pregunta "¿Ya lo mandaste?". Al abrir la app se borran las fotos huérfanas.
+  - Al confirmar el envío (el primero) se borran solas las fotos enviadas y lo ya enviado de días anteriores (lo mismo que "Borrar lo ya enviado").
+    Lo de hoy queda. Decisión de Cesar: manda en los días de empresa, cada archivo junta 2–3 días y queda en el chat de WhatsApp para reenviarlo.
 - Vencimientos: el repositor carga producto, cantidad y fecha por cliente; los ve con semáforo y los actualiza en cada visita.
   | Etapa | Qué se hace |
   |---|---|
@@ -36,6 +74,13 @@ Clientes inventados (códigos 90001 a 90018, todos con "(PRUEBA)"), en `datos-pr
 
 ## Probar en la PC
 Preview `repositores-celular` (php -S localhost:8095). En el navegador, vista de celular.
+Jornada: con los datos de ejemplo, en el día de hoy tocar ▶️ Empezar jornada → (🚗 Salgo a la ruta) → marcar una visita →
+🍽️ Corte / ↩️ Vuelvo → ⏹️ Terminar antes de 8:45: tiene que pedir la observación. Después, 📲 Enviar: el archivo trae `jornadas`.
+Solo empresa: un día de empresa, ▶️ Empezar → "⏹️ Terminar sin salir a la ruta" → sin observación no deja; con observación termina con
+"🏢 Solo empresa" y Clientes/Traslados en 0:00. ↩️ Deshacer vuelve a "en la empresa".
+
+Freezers: con los datos de ejemplo, lunes (cliente 90001, dos freezers) o viernes (90014, uno): marcar entrada → "📷 Antes" (en la PC
+elegir una imagen) → "📷 Después" → salida → 📲 Enviar → "¿Ya lo mandaste?" Sí → las fotos quedan "✅ enviada" y se borran del teléfono.
 
 ## Archivos
 | Archivo | Qué es |

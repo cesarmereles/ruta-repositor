@@ -3,10 +3,14 @@
  * Todo se guarda en el teléfono (localStorage). Para mandarlo a la oficina se arma un archivo
  * que se comparte por WhatsApp. El archivo lleva TODOS los registros que siguen en el teléfono:
  * si se manda dos veces, Logicom App no duplica (cada registro tiene su uid).
+ * Jornada del repositor (E.jornadas, una por fecha): empezar (en la empresa o en ruta), salgo a la ruta,
+ * corte del mediodía opcional y terminar (o terminar sin salir a la ruta: "solo empresa"). Va en el mismo archivo ("jornadas"): todas las que siguen en el teléfono (como las visitas).
+ * Limpieza de freezers (E.freezers, una por freezer y día): foto antes y después + observación. Las fotos viven en IndexedDB
+ * (no en localStorage) y se borran del teléfono cuando el envío se confirma.
  */
 (() => {
   'use strict'
-  const VERSION_APP = 'rr-v8.1'   // igual que VERSION en sw.js
+  const VERSION_APP = 'rr-v12'   // igual que VERSION en sw.js
   const CLAVE = 'rr-estado-v1'
   const DIAS = ['', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb']
   const DIAS_LARGO = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado']
@@ -15,21 +19,29 @@
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
 
   // ---------- Estado ----------
+  let estadoDanado = false   // el estado guardado no se pudo leer: no se barren las fotos "huérfanas" (podrían ser de ese estado)
   let E = leer()
   let diaVista = null   // 1..6
   let seccion = 'ruta'
   let filtroRep = ''    // ruta de supervisión: '' = todos los repositores
+  // Archivo para enviar armado de antemano (compartir tiene que salir del toque, sin esperar a leer las fotos):
+  // cada cambio guardado sube paqVersion y lo vuelve a armar; al tocar 📲 se usa si sigue vigente.
+  let paqVersion = 0, paquete = null, paqError = null, tPaquete = null, armandoPaq = false, otraVezPaq = false
 
   function leer() {
     let e
-    try { e = JSON.parse(localStorage.getItem(CLAVE)) || nuevo() } catch { e = nuevo() }
+    try { e = JSON.parse(localStorage.getItem(CLAVE)) || nuevo() } catch { e = nuevo(); estadoDanado = true }
     e.articulos ??= []
+    e.jornadas ??= []     // estados guardados antes de la jornada
+    e.freezers ??= []     // limpiezas de freezers (estados guardados antes de rr-v12)
     return e
   }
-  function nuevo() { return { ruta: null, sesion: null, registros: [], articulos: [] } }
+  function nuevo() { return { ruta: null, sesion: null, registros: [], articulos: [], jornadas: [], freezers: [] } }
   function guardar() {
-    try { localStorage.setItem(CLAVE, JSON.stringify(E)); return true }
+    try { localStorage.setItem(CLAVE, JSON.stringify(E)) }
     catch { avisar('⚠️ No se pudo guardar en el teléfono. No cierres la app y avisá a la oficina.'); return false }
+    paqVersion++; programarPaquete()   // lo pendiente cambió: el archivo armado ya no sirve
+    return true
   }
 
   // ---------- Fechas (siempre hora local del teléfono) ----------
@@ -114,8 +126,8 @@
     return r
   }
   function usarRuta(r) {
-    const pendientes = E.registros.filter(x => !x.enviado).length
-    if (E.ruta && E.ruta.repositor.id !== r.repositor.id && (E.registros.length || E.articulos.some(a => a.estado === 'activo'))) {
+    const pendientes = E.registros.filter(x => !x.enviado).length + E.jornadas.filter(j => !j.enviado).length
+    if (E.ruta && E.ruta.repositor.id !== r.repositor.id && (E.registros.length || E.jornadas.length || E.freezers.length || E.articulos.some(a => a.estado === 'activo'))) {
       throw new Error(`Esta ruta es de ${r.repositor.nombre} y en el teléfono hay registros de ${E.ruta.repositor.nombre}. Enviálos a la oficina antes de cambiar.`)
     }
     const mismo = E.ruta && E.ruta.repositor.id === r.repositor.id
@@ -212,6 +224,8 @@
   async function marcarEntrada(v) {
     const otro = enCurso()
     if (otro) { avisar(`Primero marcá la salida de ${otro.nombre}.`); return }
+    const bloqueo = bloqueoEntrada()
+    if (bloqueo) { avisar(bloqueo); return }
     const fecha = hoy()
     const reg = {
       uid: uid(fecha, v), visita_id: v.id, cliente: v.cliente, nombre: v.nombre, fecha, dia: v.dia, turno: v.turno,
@@ -267,6 +281,441 @@
     $('d-novisita').close(); pintar()
     avisar('Guardado como no visitado.')
     reg.gps_entrada = await tomarGps(); guardar(); pintar()
+  }
+
+  // ---------- Jornada del repositor ----------
+  // Una por fecha. Lunes a viernes no feriado se exigen 8:45 (ruta.jornada_min, si no 525). El corte no cuenta.
+  // Mismo cálculo que rr_jornada_dia() de Logicom App: jornada = fin − inicio − corte · empresa = salida − inicio
+  // (en ruta 0) · clientes = minutos de las visitas hechas ese día · traslados = jornada − empresa − clientes.
+  // Corte en la empresa (antes de salir a la ruta): se descuenta también de empresa (salida − inicio − corte).
+  // "Solo empresa" (terminó sin salir a la ruta: arrancó en la empresa, sin salida y con fin): empresa = jornada,
+  // clientes 0 y traslados 0; las visitas hechas ese día cuentan como fuera de la jornada. Observación obligatoria siempre.
+  const JORNADA_MIN = 525
+  const jornadaMin = () => Number(E.ruta?.jornada_min) > 0 ? Number(E.ruta.jornada_min) : JORNADA_MIN
+  const jornadaDe = fecha => E.jornadas.find(j => j.fecha === fecha)
+  const exigible = iso => { const d = new Date(iso + 'T12:00:00').getDay(); return d >= 1 && d <= 5 && !esFeriado(iso) }
+  /** Minutos como H:MM (8:45) */
+  const hm = min => min == null ? '—' : `${min < 0 ? '-' : ''}${Math.floor(Math.abs(min) / 60)}:${dosD(Math.abs(min) % 60)}`
+  /** Terminó (o va a terminar con ese fin) sin salir a la ruta: arrancó en la empresa, sin salida y con fin (no hay campo aparte) */
+  const soloEmpresa = (j, fin = j.fin) => j.lugar_inicio === 'empresa' && !j.salida_empresa && !!fin
+  /** sin · empresa (no salió a la ruta) · trabajando · corte · terminada */
+  function momentoJornada(j) {
+    if (!j) return 'sin'
+    if (j.fin) return 'terminada'
+    if (j.corte_inicio && !j.corte_fin) return 'corte'   // el corte puede ser en la empresa o en ruta
+    if (j.lugar_inicio === 'empresa' && !j.salida_empresa) return 'empresa'
+    return 'trabajando'
+  }
+  /** Cálculo del día con el fin que se pase (para el resumen antes de terminar, fin = ahora) */
+  function calculoJornada(j, fin = j.fin) {
+    const t = v => v ? new Date(v).getTime() : null
+    const ini = t(j.inicio), f = t(fin), ci = t(j.corte_inicio), cf = t(j.corte_fin)
+    const corte = ci != null && cf != null ? cf - ci : 0
+    const jornada = f != null ? Math.floor((f - ini - corte) / 60000) : null
+    const solo = soloEmpresa(j, fin), sal = t(j.salida_empresa)
+    const corteEmpresa = sal != null && cf != null && cf <= sal ? corte : 0   // corte hecho antes de salir a la ruta
+    const empresa = j.lugar_inicio === 'empresa'
+      ? (sal != null ? Math.floor((sal - ini - corteEmpresa) / 60000) : (solo ? jornada : null)) : 0
+    const hechas = E.registros.filter(x => x.fecha === j.fecha && x.estado === 'visitado')
+    // Solo empresa: clientes y traslados en 0 (las visitas de ese día van como fuera de la jornada)
+    const clientes = solo ? 0 : hechas.reduce((s, x) => s + (parseInt(x.minutos, 10) || 0), 0)
+    const traslados = solo ? 0 : (jornada != null && empresa != null ? jornada - empresa - clientes : null)
+    // Visitas con entrada antes del inicio, salida después del fin o que se pisan con el corte (como rr_jornada_dia).
+    // Solo empresa: todas las visitas hechas ese día quedan fuera de la jornada.
+    const fuera = solo ? hechas.length : hechas.filter(x => {
+      const e = t(x.entrada); if (e == null) return false
+      const s = t(x.salida) ?? e
+      return e < ini || (f != null && s > f) || (ci != null && cf != null && e < cf && s > ci)
+    }).length
+    const exigido = exigible(j.fecha) ? jornadaMin() : null
+    const corta = exigido != null && jornada != null && jornada < exigido - TOLERANCIA_MIN
+    return { jornada, empresa, clientes, visitas: solo ? 0 : hechas.length, traslados, fuera, corte: Math.floor(corte / 60000), exigido, corta, faltan: corta ? exigido - jornada : 0,
+      solo, pideObs: corta || solo }
+  }
+  /** Minutos trabajados hasta ahora (descuenta el corte, también el que está en curso) */
+  function minJornadaEnCurso(j, ahora = Date.now()) {
+    const t = v => new Date(v).getTime()
+    const corte = j.corte_inicio ? (j.corte_fin ? t(j.corte_fin) : ahora) - t(j.corte_inicio) : 0
+    return Math.max(0, Math.floor(((j.fin ? t(j.fin) : ahora) - t(j.inicio) - corte) / 60000))
+  }
+  function lineaMarcas(j) {
+    const p = [`▶️ ${hora(j.inicio)} ${j.lugar_inicio === 'empresa' ? '🏢' : '🚗'}`]
+    const sal = j.salida_empresa ? `🚗 ${hora(j.salida_empresa)}` : null
+    const corte = j.corte_inicio ? `🍽️ ${hora(j.corte_inicio)}–${j.corte_fin ? hora(j.corte_fin) : '…'}` : null
+    // Corte en la empresa (antes de salir a la ruta) → va antes de la salida
+    const corteAntes = corte && sal && new Date(j.corte_inicio).getTime() < new Date(j.salida_empresa).getTime()
+    p.push(...(corteAntes ? [corte, sal] : [sal, corte]).filter(Boolean))
+    if (soloEmpresa(j)) p.push('🏢 Solo empresa')
+    if (j.fin) p.push(`⏹️ ${hora(j.fin)}`)
+    return p.join(' · ')
+  }
+  /** Por qué no se puede marcar la entrada a un cliente hoy ('' = se puede). En supervisión no hay jornada. */
+  function bloqueoEntrada() {
+    if (E.ruta?.supervision) return ''
+    return {
+      sin: 'Empezá la jornada (arriba) para marcar entradas.',
+      empresa: 'Marcá “🚗 Salgo a la ruta” (arriba) para marcar entradas.',
+      corte: 'Estás en el corte del mediodía: marcá “↩️ Vuelvo del corte”.',
+      terminada: 'Ya terminaste la jornada de hoy.'
+    }[momentoJornada(jornadaDe(hoy()))] || ''
+  }
+  /** Jornadas de días anteriores que quedaron sin terminar y todavía no se enviaron (no se cargan horas a mano: se avisa
+   *  en la oficina). Las ya enviadas no se avisan: la oficina ya las ve como "abierta" en el Control de horas. */
+  const jornadasAbiertas = () => E.jornadas.filter(j => j.fecha < hoy() && !j.fin && !j.enviado).sort((a, b) => a.fecha.localeCompare(b.fecha))
+
+  /** Guarda la marca al instante y el GPS después (como la entrada a un cliente). Cualquier cambio la deja para enviar. */
+  async function marcarJornada(j, campo, campoGps, texto, cuando = new Date()) {
+    const marca = j[campo] = isoLocal(cuando); j.enviado = null
+    guardar(); pintar(); avisar(`${texto} ${hora(marca)}`)
+    if (!campoGps) return
+    const g = await tomarGps()
+    if (!E.jornadas.includes(j) || j[campo] !== marca) return   // la deshizo mientras buscaba el GPS
+    j[campoGps] = g; j.enviado = null; guardar(); pintar()
+  }
+  /** Empieza la jornada. Por defecto donde toca ese día (🏢 los días de empresa, 🚗 los demás); con `otro` = true, al revés
+   *  (le pidieron ir a la empresa un día de ruta, o un día de empresa no va). La oficina lo ve como dato, sin observación. */
+  function empezarJornada(otro = false) {
+    const ahora = new Date(), fecha = isoFecha(ahora)
+    if (jornadaDe(fecha)) return
+    const j = {
+      fecha, lugar_inicio: esDiaEmpresa(fecha) !== otro ? 'empresa' : 'ruta', inicio: null, gps_inicio: null,
+      salida_empresa: null, gps_salida_empresa: null, corte_inicio: null, corte_fin: null,
+      fin: null, gps_fin: null, observacion: '', enviado: null
+    }
+    E.jornadas.push(j)
+    // Fecha e inicio salen del mismo Date: si se empieza justo a medianoche no quedan en días distintos
+    marcarJornada(j, 'inicio', 'gps_inicio', j.lugar_inicio === 'empresa' ? '▶️ Jornada empezada en la empresa' : '▶️ Jornada empezada en ruta', ahora)
+  }
+  function accionJornada(acc) {
+    const j = jornadaDe(hoy()), m = momentoJornada(j), curso = enCurso()
+    if (acc === 'empezar' && m === 'sin') return empezarJornada()
+    if (acc === 'empezar-otro' && m === 'sin') return empezarJornada(true)
+    if (acc === 'salgo' && m === 'empresa') return marcarJornada(j, 'salida_empresa', 'gps_salida_empresa', '🚗 Saliste a la ruta')
+    // Corte del mediodía: una sola vez en el día, en la empresa o en ruta (al volver queda donde estaba)
+    if (acc === 'corte' && (m === 'trabajando' || m === 'empresa') && !j.corte_inicio) {
+      if (curso) return avisar(`Primero marcá la salida de ${curso.nombre}.`)
+      return marcarJornada(j, 'corte_inicio', null, '🍽️ Corte del mediodía desde las')
+    }
+    if (acc === 'vuelvo' && m === 'corte') return marcarJornada(j, 'corte_fin', null, '↩️ Volviste del corte a las')
+    if (acc === 'terminar' && m === 'trabajando') {
+      if (curso) return avisar(`Primero marcá la salida de ${curso.nombre}.`)
+      return abrirJornada(j, 'terminar')
+    }
+    // Días que no sale a la ruta (inventario, recepción de mercadería, reunión…): termina desde la empresa
+    if (acc === 'solo' && m === 'empresa') {
+      if (curso) return avisar(`Primero marcá la salida de ${curso.nombre}.`)
+      return abrirJornada(j, 'solo')
+    }
+    if (acc === 'obs' && m === 'terminada') return abrirJornada(j, 'obs')
+    if (acc === 'deshacer' && j) return deshacerJornada(j)
+  }
+  const MARCAS = [   // de la última a la primera
+    ['fin', 'gps_fin', '⏹️ fin de la jornada'], ['corte_fin', null, '↩️ vuelta del corte'], ['corte_inicio', null, '🍽️ corte del mediodía'],
+    ['salida_empresa', 'gps_salida_empresa', '🚗 salida a la ruta'], ['inicio', 'gps_inicio', '▶️ inicio de la jornada']
+  ]
+  /** Última marca hecha: la de hora más nueva (el corte puede ir antes o después de la salida a la ruta);
+   *  con la misma hora manda el orden de MARCAS, salvo salida a la ruta contra vuelta del corte: la salida solo se
+   *  marca en la empresa (después de volver del corte), así que en el empate se deshace primero la salida. */
+  function ultimaMarca(j) {
+    const t = v => new Date(v).getTime()
+    const despues = (b, a) => t(j[b[0]]) > t(j[a[0]])
+      || (t(j[b[0]]) === t(j[a[0]]) && b[0] === 'salida_empresa' && a[0] === 'corte_fin')
+    return MARCAS.filter(([c]) => j[c]).reduce((a, b) => despues(b, a) ? b : a)
+  }
+  // No se deshace la salida a la ruta ni la vuelta del corte si después ya marcó visitas (quedarían visitas
+  // "en la empresa" o "en el corte")
+  const BLOQUEO_DESHACER = {
+    salida_empresa: 'Ya marcaste visitas después de salir a la ruta: no se puede deshacer la salida.',
+    corte_fin: 'Ya marcaste visitas después de volver del corte: no se puede deshacer la vuelta.'
+  }
+  function deshacerJornada(j) {
+    const curso = enCurso()
+    if (curso) return avisar(`Primero marcá la salida de ${curso.nombre}.`)
+    const [campo, campoGps, nombre] = ultimaMarca(j)
+    if (BLOQUEO_DESHACER[campo]) {
+      const desde = new Date(j[campo]).getTime()
+      if (E.registros.some(x => x.fecha === j.fecha && x.entrada && new Date(x.entrada).getTime() >= desde))
+        return avisar(BLOQUEO_DESHACER[campo], 5000)
+    }
+    const yaEnviada = j.enviada_antes ? ' Ya la enviaste: en la oficina queda la versión enviada hasta que mandes una nueva.' : ''
+    const extra = campo === 'inicio' ? ' Se borra la jornada de hoy.' + yaEnviada : (campo === 'fin' ? yaEnviada : '')
+    if (!confirm(`¿Borrar la marca de ${nombre} (${hora(j[campo])})?${extra}`)) return
+    if (campo === 'inicio') E.jornadas = E.jornadas.filter(x => x !== j)
+    else { j[campo] = null; if (campoGps) j[campoGps] = null; j.enviado = null }
+    guardar(); pintar()
+  }
+
+  // Terminar jornada / cambiar la observación
+  let djJornada = null, djModo = null
+  function resumenJornadaHtml(c, j) {
+    const est = c.exigido == null ? `no se exige (${esFeriado(j.fecha) ? 'feriado' : diaNombre(j.fecha).toLowerCase()})`
+      : c.corta ? `⚠️ faltan ${c.faltan} min` : '✅ cumple'
+    return `<div class="jor-total${c.corta ? ' corta' : ''}"><b>⏱️ Jornada ${hm(c.jornada)}</b>${c.exigido != null ? ` de ${hm(c.exigido)}` : ''} · ${est}</div>
+      ${c.solo ? '<div class="jor-solo">🏢 Solo empresa: no saliste a la ruta</div>' : ''}
+      ${j.lugar_inicio === 'empresa' ? `<div><span>🏢 Empresa</span><b>${hm(c.empresa)}</b></div>` : ''}
+      <div><span>🛒 Clientes (${c.visitas})</span><b>${hm(c.clientes)}</b></div>
+      <div><span>🚗 Traslados y otros</span><b>${hm(c.traslados)}</b></div>
+      ${c.corte ? `<div><span>🍽️ Corte (no cuenta)</span><b>${hm(c.corte)}</b></div>` : ''}
+      ${(c.traslados != null && c.traslados < 0) || c.fuera ? `<p class="jor-aviso">⚠️ Hay visitas marcadas fuera de la jornada${c.fuera ? ` (${c.fuera})` : ''}.</p>` : ''}`
+  }
+  /** Qué tiene que contar en la observación (solo empresa: siempre; si no, cuando no llega a la jornada) o '' */
+  const pedidoObs = c => c.solo ? 'Contá por qué no saliste a la ruta (ej.: inventario en depósito)'
+    : c.corta ? `Contá por qué no llegaste a ${hm(c.exigido)}` : ''
+  const terminando = () => djModo === 'terminar' || djModo === 'solo'
+  function pintarDialogoJornada() {
+    const j = djJornada, c = calculoJornada(j, terminando() ? isoLocal() : j.fin)
+    $('dj-resumen').innerHTML = resumenJornadaHtml(c, j)
+    $('dj-obs-t').textContent = c.pideObs ? `${pedidoObs(c)} (obligatorio)` : 'Observación (opcional)'
+  }
+  function abrirJornada(j, modo) {
+    djJornada = j; djModo = modo
+    $('dj-titulo').textContent = { terminar: '⏹️ Terminar jornada', solo: '⏹️ Terminar sin salir a la ruta' }[modo] || '✏️ Observación de la jornada'
+    $('dj-ok').textContent = modo === 'obs' ? 'Guardar' : '⏹️ Terminar'
+    $('dj-obs').value = j.observacion || ''
+    $('dj-error').textContent = ''
+    pintarDialogoJornada()
+    $('d-jornada').showModal()
+  }
+  async function guardarJornada(ev) {
+    if (ev.submitter?.value !== 'ok') return
+    ev.preventDefault()
+    const j = djJornada, obs = $('dj-obs').value.trim().slice(0, 300), err = $('dj-error')
+    const esperado = { terminar: 'trabajando', solo: 'empresa', obs: 'terminada' }[djModo]
+    if (!E.jornadas.includes(j) || momentoJornada(j) !== esperado) { $('d-jornada').close(); pintar(); return }
+    if (terminando() && enCurso()) return void (err.textContent = `Primero marcá la salida de ${enCurso().nombre}.`)
+    const fin = terminando() ? isoLocal() : j.fin
+    const c = calculoJornada(j, fin)   // se recalcula al confirmar
+    if (c.pideObs && !obs) { pintarDialogoJornada(); err.textContent = `${pedidoObs(c)}.`; $('dj-obs').focus(); return }
+    const cambio = terminando() || (j.observacion || '') !== obs
+    if (terminando()) j.fin = fin
+    j.observacion = obs
+    if (cambio) j.enviado = null
+    guardar(); $('d-jornada').close(); pintar()
+    if (!terminando()) return avisar('✅ Observación guardada.')
+    avisar(`⏹️ Jornada terminada ${hora(fin)} · ${hm(c.jornada)}${c.solo ? ' · 🏢 solo empresa' : ''}`)
+    const g = await tomarGps()
+    if (!E.jornadas.includes(j) || j.fin !== fin) return
+    j.gps_fin = g; j.enviado = null; guardar(); pintar()
+  }
+
+  /** Bloque "⏱️ Mi jornada" (solo hoy y fuera de supervisión), bien separado de las visitas */
+  function pintarJornada(mostrarlo) {
+    $('jornada').hidden = !mostrarlo
+    if (!mostrarlo) return
+    const fHoy = hoy(), j = jornadaDe(fHoy), m = momentoJornada(j)
+    const abiertas = jornadasAbiertas().map(x => `<p class="jor-aviso">⚠️ La jornada del ${fechaCorta(x.fecha)} quedó sin terminar: avisá en la oficina.</p>`).join('')
+    const btn = (acc, txt, clase = 'btn-jor') => `<button type="button" class="btn ${clase}" data-jor="${acc}">${txt}</button>`
+    const ESTADO = { sin: 'Sin empezar', empresa: '🏢 En la empresa', trabajando: '🚗 En ruta', corte: '🍽️ En el corte', terminada: '⏹️ Terminada' }
+    let cuerpo = ''
+    if (m === 'sin') {
+      const enEmpresa = esDiaEmpresa(fHoy)
+      cuerpo = `<p class="jor-ayuda">${exigible(fHoy) ? `Hoy se piden ${hm(jornadaMin())} (el corte del mediodía no cuenta).` : 'Hoy no se exigen horas, pero la jornada se registra igual.'}</p>
+        <div class="jor-botones">${btn('empezar', `▶️ Empezar jornada ${enEmpresa ? '🏢 en la empresa' : '🚗 en ruta'}`, 'btn-jor btn-grande')}
+          ${btn('empezar-otro', enEmpresa ? '🚗 Hoy no voy a la empresa' : '🏢 Hoy me pidieron ir a la empresa', 'btn-sec jor-solo-btn')}</div>`
+    } else {
+      const c = calculoJornada(j)
+      const min = m === 'terminada' ? c.jornada : minJornadaEnCurso(j)
+      const exig = exigible(fHoy) ? jornadaMin() : null
+      const pct = exig ? Math.min(100, Math.round(min / exig * 100)) : 100
+      cuerpo = `<div class="jor-marcas">${lineaMarcas(j)}</div>`
+      if (m !== 'terminada') {
+        cuerpo += `<div class="jor-reloj"><b data-jornada="${esc(j.fecha)}">${hm(min)}</b> <small>${exig ? `de ${hm(exig)}` : 'hoy no se exige'}${m === 'corte' ? ' · en pausa' : ''}</small></div>
+          <div class="barra-hs" aria-hidden="true"><i style="width:${pct}%"></i></div>`
+      }
+      if (m === 'empresa') cuerpo += `<div class="jor-botones">${btn('salgo', '🚗 Salgo a la ruta', 'btn-jor btn-grande')}</div>
+          <div class="jor-botones${j.corte_inicio ? '' : ' dos'}">${j.corte_inicio ? '' : btn('corte', '🍽️ Corte del mediodía', 'btn-sec jor-solo-btn')}${btn('solo', '⏹️ Terminar sin salir a la ruta', 'btn-sec jor-solo-btn')}</div>`
+      else if (m === 'trabajando') cuerpo += `<div class="jor-botones${j.corte_inicio ? '' : ' dos'}">${j.corte_inicio ? '' : btn('corte', '🍽️ Corte del mediodía', 'btn-sec')}${btn('terminar', '⏹️ Terminar jornada', 'btn-salida')}</div>`
+      else if (m === 'corte') cuerpo += `<div class="jor-botones">${btn('vuelvo', '↩️ Vuelvo del corte', 'btn-jor btn-grande')}</div>`
+      else {
+        cuerpo += `<div class="jor-resumen">${resumenJornadaHtml(c, j)}</div>
+          ${j.observacion ? `<div class="jor-obs">📝 “${esc(j.observacion)}”</div>` : c.pideObs ? `<p class="jor-aviso">Falta contar por qué no ${c.solo ? 'saliste a la ruta' : 'llegaste'}: tocá “✏️ Observación”.</p>` : ''}
+          <div class="jor-botones">${btn('obs', '✏️ Observación', 'btn-sec')}</div>`
+      }
+      cuerpo += `<button type="button" class="btn btn-link jor-deshacer" data-jor="deshacer">↩️ Deshacer última marca</button>`
+    }
+    $('jornada').innerHTML = `<div class="jornada${m === 'terminada' ? ' terminada' : ''}">
+        <h2><span>⏱️ Mi jornada</span><span class="jor-estado">${ESTADO[m]}</span></h2>
+        ${abiertas}${cuerpo}
+      </div>
+      <h2 class="sep-clientes">🛒 Visitas a clientes</h2>`
+  }
+
+  // ---------- Limpieza de freezers ----------
+  // Freezers DE LA EMPRESA de cada cliente: E.ruta.freezers (mapa "código de cliente" → [{serie, modelo, modelo_nombre}]).
+  // Una limpieza por freezer y día (E.freezers): foto antes y después + observación, solo con la visita en curso.
+  // Sin avisos de "toca limpiar" (regla de Cesar): si no carga nada, no se manda nada. En supervisión no se muestra.
+  // Las fotos van en IndexedDB (localStorage tiene ~5 MB): en E queda solo la clave, la hora y el GPS de cada una.
+  const FZ_LADO = 1024, FZ_CALIDAD = 0.7, FZ_MAX_BYTES = 180000
+  const FZ_CAMPOS = { antes: 'Antes', despues: 'Después' }
+  const FZ_MAX_FALLOS = 3   // envíos con una foto que no se puede convertir antes de mandarla como 'falta'
+  /** La foto ya no se reintenta (dañada): llegó a FZ_MAX_FALLOS envíos fallidos, o a uno si la limpieza es de un día anterior.
+   *  Con este umbral el envío siguiente la manda como 'falta' */
+  const fotoRendida = (f, x) => (x?.fallos || 0) >= (f.fecha < hoy() ? 1 : FZ_MAX_FALLOS - 1)
+  const FZ_BLOQUEO = 'Las fotos de los freezers se sacan con la visita en curso (entre “Marcar entrada” y “Marcar salida”).'
+  const freezersDe = cliente => E.ruta?.supervision ? [] : (E.ruta?.freezers?.[String(cliente)] || [])
+  const uidLimpieza = (fecha, serie) => `${E.ruta.repositor.id}-${fecha}-${serie}`
+  const limpiezaDe = (fecha, serie) => E.freezers.find(f => f.uid === uidLimpieza(fecha, serie))
+  const conContenido = f => !!(f.antes || f.despues || f.observacion)
+  /** Va en el próximo envío: cambió desde el último (o nunca se mandó) y tiene algo (o ya se había mandado: la observación pudo quedar vacía) */
+  const limpiezaParaEnviar = f => !f.enviado && (conContenido(f) || f.enviada_antes)
+
+  // IndexedDB: base 'rr-fotos', almacén 'fotos', clave → Blob JPEG
+  let fotosBase = null
+  function fotosDb() {
+    return fotosBase ??= new Promise((res, rej) => {
+      const q = indexedDB.open('rr-fotos', 1)
+      q.onupgradeneeded = () => q.result.createObjectStore('fotos')
+      q.onsuccess = () => res(q.result)
+      q.onerror = () => { fotosBase = null; rej(q.error) }
+    })
+  }
+  async function fotosTx(modo, fn) {
+    const db = await fotosDb()
+    return new Promise((res, rej) => {
+      const tx = db.transaction('fotos', modo)
+      const q = fn(tx.objectStore('fotos'))
+      tx.oncomplete = () => res(q?.result)
+      tx.onerror = tx.onabort = () => rej(tx.error || q?.error || new Error('IndexedDB'))
+    })
+  }
+  const fotoGuardar = (clave, blob) => fotosTx('readwrite', st => st.put(blob, clave))
+  const fotoLeer = clave => fotosTx('readonly', st => st.get(clave))
+  const fotosBorrar = claves => claves.length ? fotosTx('readwrite', st => { for (const c of claves) st.delete(c) }) : Promise.resolve()
+  const fotosVaciar = () => fotosTx('readwrite', st => st.clear())
+  /** Fotos de IndexedDB que ya no están en E.freezers (p. ej. se cerró la app justo al sacarla). Las de los últimos
+   *  10 minutos se dejan (puede estar guardándose una); la hora sale del final de la clave. */
+  async function limpiarFotosHuerfanas() {
+    const usadas = new Set(E.freezers.flatMap(f => [f.antes?.clave, f.despues?.clave]).filter(Boolean))
+    const claves = await fotosTx('readonly', st => st.getAllKeys())
+    const viejas = (claves || []).filter(c => !usadas.has(c) && !(Date.now() - parseInt(String(c).split('-').pop(), 36) <= 10 * 60000))
+    await fotosBorrar(viejas)
+  }
+
+  // Miniaturas: URL de cada foto (se arma una vez y se suelta al borrarla)
+  const miniaturas = new Map()
+  function soltarMiniatura(clave) { const u = miniaturas.get(clave); if (u) { URL.revokeObjectURL(u); miniaturas.delete(clave) } }
+  async function cargarMiniaturas() {
+    for (const img of document.querySelectorAll('img[data-foto]')) {
+      const clave = img.dataset.foto
+      if (!miniaturas.has(clave)) {
+        const b = await fotoLeer(clave).catch(() => null)
+        if (!b) { img.replaceWith(Object.assign(document.createElement('small'), { textContent: '(foto no encontrada)' })); continue }
+        if (!miniaturas.has(clave)) miniaturas.set(clave, URL.createObjectURL(b))
+      }
+      img.src = miniaturas.get(clave)
+    }
+  }
+
+  /** Achica la foto en el teléfono: máx. 1024 px del lado mayor, JPEG ~0.7 (100–150 KB), respetando la orientación.
+   *  Primero lee las medidas con <img> (ya derechas, aplica la orientación de la cámara) y después pide a
+   *  createImageBitmap la imagen ya achicada, así no decodifica la foto entera; si no puede, dibuja el <img>. */
+  async function achicarFoto(file) {
+    const url = URL.createObjectURL(file)
+    try {
+      const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('No se pudo leer la foto.')); i.src = url })
+      const w = img.naturalWidth, h = img.naturalHeight
+      const k = Math.min(1, FZ_LADO / Math.max(w, h))
+      const ancho = Math.max(1, Math.round(w * k)), alto = Math.max(1, Math.round(h * k))
+      let fuente = img, bmp = null
+      try {
+        bmp = await createImageBitmap(file, { imageOrientation: 'from-image', resizeWidth: ancho, resizeHeight: alto, resizeQuality: 'high' })
+        // Si el teléfono la devolvió girada (proporción distinta), se descarta y se usa el <img>
+        if (Math.abs(bmp.width / bmp.height - ancho / alto) < 0.02) fuente = bmp
+      } catch { /* sin createImageBitmap con opciones: se usa el <img> */ }
+      const c = document.createElement('canvas')
+      c.width = ancho; c.height = alto
+      c.getContext('2d').drawImage(fuente, 0, 0, ancho, alto)
+      bmp?.close?.()
+      const jpeg = q => new Promise((res, rej) => c.toBlob(b => b ? res(b) : rej(new Error('No se pudo achicar la foto.')), 'image/jpeg', q))
+      const b = await jpeg(FZ_CALIDAD)
+      return b.size > FZ_MAX_BYTES ? await jpeg(0.55) : b
+    } finally { URL.revokeObjectURL(url) }
+  }
+
+  /** La limpieza de ese freezer ese día (la crea si no está) */
+  function limpiezaParaEditar(fecha, cliente, serie, registroUid) {
+    let f = limpiezaDe(fecha, serie)
+    if (!f) {
+      f = { uid: uidLimpieza(fecha, serie), fecha, cliente, serie, registro_uid: registroUid, antes: null, despues: null, observacion: '', enviado: null }
+      E.freezers.push(f)
+    }
+    f.registro_uid = registroUid
+    return f
+  }
+  /** Visita en curso de hoy en ese cliente (las fotos y la observación solo se cargan ahí) */
+  const visitaEnCurso = v => { const reg = registroDe(hoy(), v); return reg?.estado === 'curso' ? reg : null }
+
+  let fzPendiente = null   // freezer y foto que se está sacando
+  function pedirFoto(v, serie, campo) {
+    const reg = visitaEnCurso(v)
+    if (!reg) return avisar(FZ_BLOQUEO, 5000)
+    fzPendiente = { fecha: hoy(), cliente: v.cliente, serie, campo, registro_uid: reg.uid }
+    $('fz-camara').value = ''
+    $('fz-camara').click()
+  }
+  async function fotoElegida(file) {
+    const p = fzPendiente; fzPendiente = null
+    if (!p || !file || !FZ_CAMPOS[p.campo]) return
+    const cuando = isoLocal()
+    let blob
+    try { blob = await achicarFoto(file) } catch (e) { return avisar(`⚠️ ${e.message || 'No se pudo usar la foto.'}`, 6000) }
+    const clave = `${p.fecha}-${p.serie}-${p.campo}-${Date.now().toString(36)}`
+    try { await fotoGuardar(clave, blob) } catch (e) {
+      return avisar(e?.name === 'QuotaExceededError'
+        ? '⚠️ No hay lugar en el teléfono para guardar la foto. Enviá a la oficina (las fotos enviadas se borran solas) y sacala de nuevo.'
+        : `⚠️ No se pudo guardar la foto (${e?.name || 'error'}). Probá de nuevo.`, 9000)
+    }
+    const habia = limpiezaDe(p.fecha, p.serie)
+    const f = limpiezaParaEditar(p.fecha, p.cliente, p.serie, p.registro_uid)
+    const antes = { ...f }, vieja = f[p.campo]?.clave
+    f[p.campo] = { clave, hora: cuando, gps: null, enviada: false }
+    f.enviado = null
+    if (!guardar()) {   // no entró en el estado: se deshace y la foto nueva no queda suelta en IndexedDB
+      if (habia) Object.assign(f, antes); else E.freezers = E.freezers.filter(x => x !== f)
+      fotosBorrar([clave]).catch(() => {}); pintar(); return
+    }
+    pintar()
+    if (vieja) { soltarMiniatura(vieja); fotosBorrar([vieja]).catch(() => {}) }   // la reemplaza
+    avisar(`📷 Foto ${FZ_CAMPOS[p.campo].toLowerCase()} guardada (${Math.round(blob.size / 1024)} KB)`)
+    const g = await tomarGps()
+    if (!E.freezers.includes(f) || f[p.campo]?.clave !== clave) return   // la volvió a sacar mientras buscaba el GPS
+    f[p.campo].gps = g; f.enviado = null; guardar(); pintar()
+  }
+  function cambiarObsFreezer(v, serie, texto) {
+    const reg = visitaEnCurso(v)
+    if (!reg) return
+    const f = limpiezaParaEditar(hoy(), v.cliente, serie, reg.uid)
+    f.observacion = texto.trim().slice(0, 300); f.enviado = null
+    // Vacía (sin fotos, sin observación y nunca enviada): no queda guardada
+    if (!conContenido(f) && !f.enviada_antes) E.freezers = E.freezers.filter(x => x !== f)
+    guardar(); actualizarBotonEnviar()   // sin pintar: no se pierde lo que está escribiendo
+  }
+
+  /** Sección "🧊 Freezers" de la carta (solo si el cliente tiene freezers de la empresa) */
+  function seccionFreezers(v, fecha, esHoy) {
+    const lista = freezersDe(v.cliente)
+    if (!lista.length) return ''
+    const enCursoAca = esHoy && !!visitaEnCurso(v)
+    if (!esHoy && !lista.some(fz => limpiezaDe(fecha, fz.serie))) return ''
+    const items = lista.map(fz => {
+      const f = limpiezaDe(fecha, fz.serie)
+      const celda = campo => {
+        const x = f?.[campo], txt = FZ_CAMPOS[campo]
+        const foto = !x ? '<span class="tenue">sin foto</span>'
+          : x.enviada ? `<span class="fz-enviada">✅ enviada ${hora(x.hora)}</span>`
+          : fotoRendida(f, x) ? `<span class="fz-danada">⚠️ Dañada, no se mandó${enCursoAca ? ': sacala de nuevo' : ''}</span>`
+          : `<img class="fz-mini" data-foto="${esc(x.clave)}" alt="Foto ${txt.toLowerCase()} de ${esc(fz.serie)}"><small>${hora(x.hora)}</small>`
+        const boton = esHoy ? `<button type="button" class="btn btn-sec fz-foto" data-acc="fzfoto" data-id="${v.id}" data-serie="${esc(fz.serie)}" data-campo="${campo}"${enCursoAca ? '' : ' disabled'}>📷 ${txt}${x ? ' (otra)' : ''}</button>` : `<b>${txt}</b>`
+        return `<div class="fz-celda">${boton}${foto}</div>`
+      }
+      const obs = esHoy
+        ? `<textarea class="fz-obs" rows="2" maxlength="300" placeholder="Observación (opcional)" data-fzobs="1" data-id="${v.id}" data-serie="${esc(fz.serie)}"${enCursoAca ? '' : ' disabled'}>${esc(f?.observacion || '')}</textarea>`
+        : (f?.observacion ? `<div class="tenue">“${esc(f.observacion)}”</div>` : '')
+      return `<div class="fz-item"><div class="fz-nombre">${esc(fz.modelo_nombre || fz.modelo || 'Freezer')} <small>· serie ${esc(fz.serie)}</small></div>
+        <div class="fz-fotos">${celda('antes')}${celda('despues')}</div>${obs}</div>`
+    }).join('')
+    return `<details class="fz-zona"${enCursoAca ? ' open' : ''}><summary>🧊 Freezers (${lista.length})</summary>${items}
+      ${esHoy && !enCursoAca ? `<div class="bloqueo">🔒 ${esc(FZ_BLOQUEO)}</div>` : ''}</details>`
   }
 
   // ---------- Pintar ----------
@@ -329,6 +778,10 @@
       <div class="dato"><b>${sinEnviar}</b><span>sin enviar</span></div>
       ${empresaTxt}`
 
+    // Jornada (solo hoy y fuera de supervisión) y por qué no se puede marcar la entrada
+    pintarJornada(esHoy && !supervision)
+    const bloqueo = esHoy ? bloqueoEntrada() : ''
+
     // Cartas
     const curso = enCurso()
     let turnoAnt = null
@@ -343,9 +796,9 @@
         const estado = pasado ? '<span class="etiqueta">Sin registrar</span>' : `<span class="etiqueta">${horasPedidas(v.horas)}</span>`
         cuerpo = `<div class="linea"><span class="tenue">Pedido: ${horasPedidas(v.horas)}</span>${estado}</div>`
         if (esHoy) cuerpo += `<div class="acciones">
-            <button type="button" class="btn btn-ok" data-acc="entrada" data-id="${v.id}"${curso ? ' disabled' : ''}>▶️ Marcar entrada</button>
+            <button type="button" class="btn btn-ok" data-acc="entrada" data-id="${v.id}"${curso || bloqueo ? ' disabled' : ''}>▶️ Marcar entrada</button>
             <button type="button" class="btn btn-sec" data-acc="novisita" data-id="${v.id}" aria-label="No pude visitar ${esc(v.nombre)}">🚫 No</button>
-          </div>`
+          </div>${bloqueo ? `<div class="bloqueo">🔒 ${esc(bloqueo)}</div>` : ''}`
       } else if (reg.estado === 'curso') {
         clase = 'curso'
         cuerpo = `<div class="linea"><span>Entrada ${hora(reg.entrada)} · pedido ${horasPedidas(v.horas)}</span><span class="etiqueta">En el local</span></div>
@@ -373,9 +826,10 @@
       const prods = E.articulos.filter(a => a.cliente === v.cliente && a.estado === 'activo')
       const urg = prods.filter(a => diasPara(a.vence) <= 30).length
       const venc = `<button type="button" class="btn btn-sec btn-venc" data-acc="venc" data-id="${v.id}">📦 ${prods.length ? `Vencimientos (${prods.length})${urg ? ' ⚠️' : ''}` : 'Cargar vencimiento'}</button>`
-      return `${t}<article class="carta ${clase}">${cab}${cuerpo}${venc}</article>`
+      return `${t}<article class="carta ${clase}">${cab}${cuerpo}${seccionFreezers(v, fecha, esHoy)}${venc}</article>`
     }).join('')
     $('lista').innerHTML = html || `<p class="vacio">No tenés visitas el ${DIAS_LARGO[diaVista].toLowerCase()}.</p>`
+    cargarMiniaturas().catch(() => {})
 
     // Si quedó una visita abierta en otro día, avisarlo arriba
     if (curso && curso.fecha !== fecha) {
@@ -386,9 +840,12 @@
     const n = pendientesEnvio()
     $('btn-enviar').textContent = n ? `📲 Enviar a la oficina (${n})` : '📲 Enviar a la oficina'
   }
-  /** Registros cerrados sin enviar + productos cambiados desde el último envío */
+  /** Registros cerrados sin enviar + productos cambiados desde el último envío + jornadas sin enviar o cambiadas
+   *  + limpiezas de freezers sin enviar o cambiadas */
   const pendientesEnvio = () => E.registros.filter(x => !x.enviado && x.estado !== 'curso').length
     + E.articulos.filter(a => !a.enviado || a.actualizado > a.enviado).length
+    + E.jornadas.filter(j => !j.enviado).length
+    + E.freezers.filter(limpiezaParaEnviar).length
 
   // ---------- Vencimientos ----------
   // Etapas: 60 días → aviso al grupo · 30 → vendedor + supervisor deciden · 10 → regalar
@@ -495,47 +952,208 @@
     for (const el of document.querySelectorAll('.reloj[data-desde]')) {
       el.textContent = textoHoras(Math.round((Date.now() - new Date(el.dataset.desde)) / 60000))
     }
+    for (const el of document.querySelectorAll('[data-jornada]')) {
+      const j = jornadaDe(el.dataset.jornada)
+      if (j) el.textContent = hm(minJornadaEnCurso(j))
+    }
   }, 15000)
 
   // ---------- Enviar ----------
-  function armarArchivo() {
+  /** Copia de la jornada sin "enviado" (para saber si cambió mientras se compartía) */
+  const fotoJornada = j => JSON.stringify({ ...j, enviado: null, enviada_antes: null })
+  /** Lo mismo para una limpieza de freezer (incluye la clave de cada foto: si la volvió a sacar, cambió) */
+  const fotoLimpieza = f => JSON.stringify({ ...f, enviado: null, enviada_antes: null })
+  const blobABase64 = b => new Promise((res, rej) => {
+    const r = new FileReader()
+    r.onload = () => res(String(r.result).split(',')[1] || '')   // sin el prefijo "data:image/jpeg;base64,"
+    r.onerror = () => rej(r.error)
+    r.readAsDataURL(b)
+  })
+  /** Copia de una visita sin "enviado" (para marcar enviadas solo las que viajaron y no cambiaron, como las jornadas) */
+  const fotoRegistro = x => JSON.stringify({ ...x, enviado: null })
+  /** Limpiezas de freezers para el archivo: solo las que cambiaron desde el último envío. Por foto, estado_*:
+   *  'nueva' (va en base64), 'enviada' (se mandó en un archivo anterior y se borró del teléfono: foto null) o
+   *  'falta' (no hay foto). Ninguna foto frena el envío; la que no viaja va como 'falta':
+   *  - falló la lectura (error de IndexedDB o al convertir): la limpieza queda "sin enviar" y se reintenta en el próximo envío;
+   *    si la que falla es la conversión, se rinde a los FZ_MAX_FALLOS envíos (al segundo si es de un día anterior) y va 'falta';
+   *  - la foto no está: si es de hoy queda "sin enviar" (se puede sacar de nuevo); de un día anterior se marca enviada igual. */
+  async function limpiezasArchivo() {
+    const lista = [], incl = [], faltan = [], h = hoy()
+    for (const f of E.freezers.filter(limpiezaParaEnviar)) {
+      const foto = { antes: null, despues: null }, estado = { antes: 'falta', despues: 'falta' }, perdidas = [], errores = [], conversion = []
+      for (const c of Object.keys(FZ_CAMPOS)) {
+        const x = f[c]
+        if (!x) continue
+        if (x.enviada === true) { estado[c] = 'enviada'; continue }
+        const texto = `la foto ${FZ_CAMPOS[c].toLowerCase()} de ${f.serie} del ${fechaCorta(f.fecha)}`
+        let b
+        try { b = await fotoLeer(x.clave) }
+        catch { errores.push(c); faltan.push({ texto, hoy: f.fecha === h, error: true }); continue }   // falló IndexedDB: se reintenta
+        if (!b) { perdidas.push(c); faltan.push({ texto, hoy: f.fecha === h, error: false }); continue }   // la foto no está: 'falta'
+        try { foto[c] = await blobABase64(b); estado[c] = 'nueva' }
+        catch {
+          // La foto está pero no se puede convertir: se reintenta hasta FZ_MAX_FALLOS envíos (uno solo si es de un día
+          // anterior); después va 'falta' y no se reintenta más (si no, una foto dañada dejaría la limpieza para siempre)
+          if (fotoRendida(f, x)) faltan.push({ texto, hoy: f.fecha === h, error: false, rendida: true })
+          else { errores.push(c); conversion.push(c); faltan.push({ texto, hoy: f.fecha === h, error: true }) }
+        }
+      }
+      // [limpieza, copia, fotos que viajaron, queda pendiente, fotos que fallaron al convertir]: pendiente si falló la lectura
+      // (cualquier día: se reintenta en el próximo envío) o si la foto no está y es de hoy (se puede sacar de nuevo). Si no
+      // está y es de otro día, o ya se rindió de convertirla, va 'falta'. Las que fallaron al convertir suman un intento al enviar.
+      incl.push([f, fotoLimpieza(f), Object.keys(FZ_CAMPOS).filter(c => foto[c]).map(c => [c, f[c].clave]),
+        errores.length > 0 || (perdidas.length > 0 && f.fecha === h), conversion.map(c => [c, f[c].clave])])
+      lista.push({
+        fecha: f.fecha, cliente: f.cliente, serie: f.serie, registro_uid: f.registro_uid,
+        hora_antes: f.antes?.hora ?? null, gps_antes: f.antes?.gps ?? null, estado_antes: estado.antes, foto_antes: foto.antes,
+        hora_despues: f.despues?.hora ?? null, gps_despues: f.despues?.gps ?? null, estado_despues: estado.despues, foto_despues: foto.despues,
+        observacion: f.observacion || ''
+      })
+    }
+    return { lista, incl, faltan }
+  }
+  /** Arma el archivo. Devuelve solo lo que hace falta para enviar (el File y las copias para comparar), no los datos sueltos */
+  async function armarArchivo() {
     const r = E.ruta.repositor
+    // Todas las jornadas que siguen en el teléfono (Logicom App cuenta como repetidas las que ya tiene iguales)
+    const jornadasIncl = E.jornadas.map(j => [j, fotoJornada(j)])
+    const registrosIncl = E.registros.filter(x => x.estado !== 'curso').map(x => [x, fotoRegistro(x)])
+    const fz = await limpiezasArchivo()
     const datos = {
       tipo: 'logicom-registro', version: 1, generado: isoLocal(),
       repositor: { id: r.id, nombre: r.nombre, telefono: r.telefono },
       ruta_generada: E.ruta.generado,
-      registros: E.registros.filter(x => x.estado !== 'curso').map(({ enviado, ...x }) => x),
+      registros: registrosIncl.map(([x]) => { const { enviado, ...y } = x; return y }),
       // Foto de todos los productos (la oficina se queda con la última versión de cada uid)
-      articulos: E.articulos.map(({ enviado, ...a }) => ({ ...a, dias: diasPara(a.vence), etapa: etapaDe(a) }))
+      articulos: E.articulos.map(({ enviado, ...a }) => ({ ...a, dias: diasPara(a.vence), etapa: etapaDe(a) })),
+      // Marcas de jornada: todas (enviado solo sirve para el contador "sin enviar" y para "Borrar lo ya enviado")
+      jornadas: jornadasIncl.map(([j]) => { const { enviado, enviada_antes, ...x } = j; return x }),
+      // Limpiezas de freezers sin enviar o cambiadas (con las fotos que todavía no se mandaron)
+      freezers: fz.lista
     }
     const nombre = `registro-${r.nombre.replace(/[^A-Za-z0-9]+/g, '-')}-${hoy()}-${datos.generado.slice(11, 16).replace(':', '')}.txt`
     // .txt y no .json: Chrome en Android no deja compartir .json (da "Permission denied"). Adentro sigue siendo JSON.
-    return { datos, nombre, archivo: new File([JSON.stringify(datos, null, 1)], nombre, { type: 'text/plain' }) }
+    return { vacio: archivoVacio(datos), registrosIncl, jornadasIncl, freezersIncl: fz.incl, faltan: fz.faltan,
+      archivo: new File([JSON.stringify(datos, null, 1)], nombre, { type: 'text/plain' }) }
+  }
+  const archivoVacio = d => !d.registros.length && !d.articulos.length && !d.jornadas.length && !d.freezers.length
+  /** Vuelve a armar el archivo un rato después del último cambio (sin bloquear la pantalla). Uno por vez: si piden otro
+   *  mientras se arma, se rearma una vez al terminar. Si falla, queda paqError (con su versión) para mostrarlo al tocar 📲. */
+  function programarPaquete(ms = 400) {
+    clearTimeout(tPaquete)
+    if (!E.ruta) { paquete = null; return }
+    tPaquete = setTimeout(async () => {
+      if (armandoPaq) { otraVezPaq = true; return }
+      armandoPaq = true
+      const v = paqVersion
+      try {
+        const p = await armarArchivo()
+        if (v === paqVersion) { paquete = { v, hecho: Date.now(), dia: hoy(), ...p }; paqError = null }
+      } catch (e) {
+        if (v === paqVersion) { paquete = null; paqError = { v, msg: e?.message || e?.name || 'error' } }
+      } finally {
+        armandoPaq = false
+        if (otraVezPaq || v !== paqVersion) { otraVezPaq = false; programarPaquete(0) }
+      }
+    }, ms)
+  }
+  /** El archivo armado sirve si no cambió nada desde entonces, es de hoy y tiene menos de 10 minutos */
+  const paqueteVigente = p => p && p.v === paqVersion && p.dia === hoy() && Date.now() - p.hecho < 10 * 60000
+  /** Aviso de fotos que no viajaron: error de lectura (queda para el próximo envío); dañada tras varios envíos (se mandó
+   *  sin esa foto); no encontrada de hoy (no se mandó, se
+   *  puede sacar de nuevo); no encontrada de un día anterior (se mandó sin esa foto, estado 'falta') */
+  function avisoFaltan(faltan) {
+    const t = fn => faltan.filter(fn).map(x => x.texto)
+    const errores = t(x => x.error), rendidas = t(x => x.rendida)
+    const deHoy = t(x => !x.error && !x.rendida && x.hoy), viejas = t(x => !x.error && !x.rendida && !x.hoy)
+    return (errores.length ? ` ⚠️ No se pudo leer ${errores.join(', ')} (error del teléfono): no se mandó, queda para el próximo envío.` : '')
+      + (rendidas.length ? ` ⚠️ No se pudo leer ${rendidas.join(', ')} en varios envíos (está dañada): se mandó sin esa foto.` : '')
+      + (deHoy.length ? ` ⚠️ No se encontró ${deHoy.join(', ')}: no se mandó. Sacala de nuevo con la visita en curso o avisá en la oficina.` : '')
+      + (viejas.length ? ` ⚠️ No se encontró ${viejas.join(', ')}: se mandó sin esa foto.` : '')
   }
   function descargar(archivo) {
     const a = document.createElement('a'); a.href = URL.createObjectURL(archivo); a.download = archivo.name
     document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000)
   }
-  function marcarEnviados() {
-    const ahora = isoLocal()
-    for (const x of E.registros) if (x.estado !== 'curso' && !x.enviado) x.enviado = ahora
-    for (const a of E.articulos) a.enviado = ahora
-    E.ultimo_envio = ahora; guardar(); pintar()
-  }
-  async function enviar() {
-    const curso = enCurso()
-    const { datos, archivo } = armarArchivo()
-    if (!datos.registros.length && !datos.articulos.length) { avisar(curso ? 'Primero marcá la salida de la visita abierta.' : 'Todavía no hay nada para enviar.'); return }
-    if (curso && !confirm(`La visita a ${curso.nombre} sigue abierta y no va en este envío. ¿Enviar lo demás?`)) return
-    if (navigator.canShare && navigator.canShare({ files: [archivo] })) {
-      try {
-        await navigator.share({ files: [archivo], title: 'Registro de visitas' })   // sin text: algunos WhatsApp descartan el archivo si va con texto
-        marcarEnviados(); avisar('✅ Listo. Elegiste a quién mandarlo: tiene que ser el WhatsApp de la oficina.', 5000)
-      } catch (e) { if (e.name !== 'AbortError') avisar(`⚠️ No se pudo compartir (${e.name}). Probá con “Guardar copia en archivo” en el menú ☰.`, 8000) }
-    } else {
-      descargar(archivo)
-      if (confirm('Este teléfono no deja compartir directo. Se guardó el archivo en Descargas: mandalo por WhatsApp a la oficina. ¿Ya lo mandaste?')) marcarEnviados()
+  /** Lo ya enviado de días anteriores que no cambió después de enviarse: registros, jornadas (terminadas o abiertas)
+   *  y limpiezas de freezers. Lo de hoy queda (la jornada, las cartas y el cálculo de 8:45 lo usan) y la visita en curso
+   *  nunca está enviada. Lo usan "Borrar lo ya enviado" y el borrado automático al confirmar un envío. */
+  function enviadosViejos() {
+    const h = hoy()
+    return {
+      registros: E.registros.filter(x => x.enviado && x.fecha < h),
+      jornadas: E.jornadas.filter(j => j.enviado && j.fecha < h),
+      freezers: E.freezers.filter(f => f.enviado && f.fecha < h)
     }
+  }
+  /** Saca del teléfono lo de enviadosViejos(); devuelve las claves de fotos que quedaban (para borrarlas de IndexedDB) */
+  function quitarViejos(v) {
+    E.registros = E.registros.filter(x => !v.registros.includes(x))
+    E.jornadas = E.jornadas.filter(j => !v.jornadas.includes(j))
+    E.freezers = E.freezers.filter(f => !v.freezers.includes(f))
+    // Solo las fotos que ya se mandaron (las demás, si quedara alguna, las limpia limpiarFotosHuerfanas)
+    return v.freezers.flatMap(f => [f.antes, f.despues]).filter(x => x?.enviada === true).map(x => x.clave)
+  }
+  /** El envío se confirmó: marca lo enviado, borra del teléfono las fotos enviadas (si no se volvieron a sacar mientras
+   *  se compartía) y corre solo lo de "Borrar lo ya enviado" (sin preguntar: lo pidió Cesar para no llenar el teléfono). */
+  async function marcarEnviados(registrosIncl = [], jornadasIncl = [], freezersIncl = []) {
+    const ahora = isoLocal()
+    // Solo las visitas que viajaron en este archivo y no cambiaron mientras se compartía (un GPS tardío la deja "sin enviar")
+    for (const [x, foto] of registrosIncl) if (E.registros.includes(x) && !x.enviado && fotoRegistro(x) === foto) x.enviado = ahora
+    for (const a of E.articulos) a.enviado = ahora
+    // Solo las jornadas que no cambiaron mientras se compartía (por ejemplo, el GPS que llegó tarde): esas quedan "sin enviar"
+    for (const [j, foto] of jornadasIncl) if (E.jornadas.includes(j) && fotoJornada(j) === foto) { j.enviado = ahora; j.enviada_antes = true }
+    // Limpiezas: igual que las jornadas. Cada foto que viajó y sigue siendo la misma queda "enviada" y se borra del teléfono
+    const borrar = []
+    for (const [f, foto, fotos, conPerdidas, conversion = []] of freezersIncl) {
+      if (!E.freezers.includes(f)) continue
+      const igual = fotoLimpieza(f) === foto
+      // Un envío más con la foto sin poder convertir (se cuenta por envío confirmado, no por cada armado del archivo)
+      for (const [c, clave] of conversion) if (f[c]?.clave === clave) f[c].fallos = (f[c].fallos || 0) + 1
+      for (const [c, clave] of fotos) if (f[c]?.clave === clave) { f[c].enviada = true; borrar.push(clave) }
+      if (igual && !conPerdidas) f.enviado = ahora   // error de lectura (cualquier día) o foto de hoy que no está: queda "sin enviar"
+      if (igual || fotos.length) f.enviada_antes = true
+    }
+    borrar.push(...quitarViejos(enviadosViejos()))
+    E.ultimo_envio = ahora; guardar(); pintar()
+    for (const c of borrar) soltarMiniatura(c)
+    await fotosBorrar(borrar).catch(() => {})
+  }
+  /** Envío: usa el archivo armado de antemano (compartir tiene que salir del toque, sin esperas). Si cambió algo y todavía
+   *  se está armando, pide tocar de nuevo. Si compartir no está permitido, pasa a descarga + "¿Ya lo mandaste?". */
+  let enviando = false
+  async function enviar() {
+    if (enviando) return
+    const curso = enCurso()
+    const p = paquete
+    if (!paqueteVigente(p)) {
+      if (paqError && paqError.v === paqVersion) { avisar(`⚠️ No se pudo armar el archivo (${paqError.msg}). Probá de nuevo; si sigue, avisá en la oficina.`, 9000); paqError = null }
+      else avisar('⏳ Preparando el archivo… tocá 📲 de nuevo en un segundo.')
+      programarPaquete(0); return
+    }
+    if (p.vacio) { avisar(curso ? 'Primero marcá la salida de la visita abierta.' : 'Todavía no hay nada para enviar.'); return }
+    if (curso && !confirm(`La visita a ${curso.nombre} sigue abierta y no va en este envío. ¿Enviar lo demás?`)) return
+    enviando = true; $('btn-enviar').disabled = true
+    try {
+      let compartir = !!(navigator.canShare && navigator.canShare({ files: [p.archivo] }))
+      if (compartir) {
+        try {
+          await navigator.share({ files: [p.archivo], title: 'Registro de visitas' })   // sin text: algunos WhatsApp descartan el archivo si va con texto
+          await marcarEnviados(p.registrosIncl, p.jornadasIncl, p.freezersIncl)
+          avisar('✅ Listo. Elegiste a quién mandarlo: tiene que ser el WhatsApp de la oficina.' + avisoFaltan(p.faltan), p.faltan.length ? 12000 : 5000)
+          return
+        } catch (e) {
+          if (e.name === 'AbortError') return
+          if (e.name !== 'NotAllowedError') { avisar(`⚠️ No se pudo compartir (${e.name}). Probá con “Guardar copia en archivo” en el menú ☰.`, 8000); return }
+          compartir = false   // no dejó compartir: se baja el archivo
+        }
+      }
+      descargar(p.archivo)
+      if (confirm('Este teléfono no deja compartir directo. Se guardó el archivo en Descargas: mandalo por WhatsApp a la oficina. ¿Ya lo mandaste?')) {
+        await marcarEnviados(p.registrosIncl, p.jornadasIncl, p.freezersIncl)
+        if (p.faltan.length) avisar(avisoFaltan(p.faltan).trim(), 12000)
+      }
+    } finally { enviando = false; $('btn-enviar').disabled = false }
   }
 
   // ---------- Eventos ----------
@@ -559,11 +1177,15 @@
   $('form-ingreso').addEventListener('submit', entrar)
   $('btn-volver').addEventListener('click', () => {
     const demo = E.ruta?.repositor.id === RUTA_PRUEBA.repositor.id
-    const hay = E.registros.length + (demo ? 0 : E.articulos.length)
+    const hay = E.registros.length + E.jornadas.length + E.freezers.length + (demo ? 0 : E.articulos.length)
     if (hay && !confirm(`En el teléfono hay ${hay} registros guardados de ${E.ruta.repositor.nombre}. Si volvés al inicio se borran. ¿Seguro?`)) return
     E = nuevo(); guardar(); $('inicio-error').textContent = ''; arrancar()
+    for (const c of [...miniaturas.keys()]) soltarMiniatura(c)
+    fotosVaciar().catch(() => {})   // las fotos de los freezers también
   })
   $('form-novisita').addEventListener('submit', guardarNoVisita)
+  $('jornada').addEventListener('click', e => { const b = e.target.closest('[data-jor]'); if (b) accionJornada(b.dataset.jor) })
+  $('form-jornada').addEventListener('submit', guardarJornada)
   $('btn-enviar').addEventListener('click', enviar)
   $('f-rep').addEventListener('change', e => { filtroRep = e.target.value; pintar() })
   $('dias').addEventListener('click', e => { const b = e.target.closest('.dia'); if (b) { diaVista = +b.dataset.dia; pintar() } })
@@ -577,18 +1199,35 @@
     else if (b.dataset.acc === 'salida') marcarSalida(reg)
     else if (b.dataset.acc === 'deshacer') quitar(reg, `¿Cancelar la entrada en ${v.nombre}? Se borra la hora de entrada.`)
     else if (b.dataset.acc === 'corregir') quitar(reg, `¿Borrar lo que marcaste en ${v.nombre} para hacerlo de nuevo?`)
+    else if (b.dataset.acc === 'fzfoto') pedirFoto(v, b.dataset.serie, b.dataset.campo)
   })
+  $('lista').addEventListener('input', e => {
+    const t = e.target.closest('[data-fzobs]'); if (!t) return
+    const v = E.ruta.visitas.find(x => x.id === +t.dataset.id)
+    if (v) cambiarObsFreezer(v, t.dataset.serie, t.value)
+  })
+  $('fz-camara').addEventListener('change', e => fotoElegida(e.target.files?.[0]))
   $('btn-menu').addEventListener('click', () => {
     const r = E.ruta, n = E.registros.length
-    $('menu-info').textContent = `${r.repositor.nombre} · ${r.visitas.length} visitas en la ruta · ${n} registros en el teléfono${E.ultimo_envio ? ' · último envío ' + E.ultimo_envio.slice(0, 16).replace('T', ' ') : ''} · versión ${VERSION_APP}`
+    $('menu-info').textContent = `${r.repositor.nombre} · ${r.visitas.length} visitas en la ruta · ${n} registros, ${E.jornadas.length} jornadas y ${E.freezers.length} limpiezas de freezers en el teléfono${E.ultimo_envio ? ' · último envío ' + E.ultimo_envio.slice(0, 16).replace('T', ' ') : ''} · versión ${VERSION_APP}`
     $('d-menu').showModal()
   })
-  $('btn-copia').addEventListener('click', () => { const { datos, archivo } = armarArchivo(); if (!datos.registros.length && !datos.articulos.length) return avisar('No hay nada para guardar.'); descargar(archivo); avisar('💾 Copia guardada en Descargas.') })
+  // Guardar copia: no cuenta como envío (no marca nada ni borra fotos)
+  $('btn-copia').addEventListener('click', async () => {
+    let p
+    try { p = await armarArchivo() } catch (e) { return avisar(`⚠️ No se pudo armar el archivo (${e?.name || 'error'}).`, 8000) }
+    if (p.vacio) return avisar('No hay nada para guardar.')
+    descargar(p.archivo); avisar('💾 Copia guardada en Descargas.' + avisoFaltan(p.faltan), p.faltan.length ? 12000 : 3500)
+  })
+  // Lo mismo que se hace solo al confirmar un envío (enviadosViejos); queda por si alguien quiere limpiar sin enviar
   $('btn-borrar-env').addEventListener('click', () => {
-    const viejos = E.registros.filter(x => x.enviado && x.fecha < hoy())
-    if (!viejos.length) return avisar('No hay registros enviados de días anteriores.')
-    if (!confirm(`¿Borrar del teléfono ${viejos.length} registros ya enviados? Hacelo solo si la oficina te confirmó que los recibió.`)) return
-    E.registros = E.registros.filter(x => !viejos.includes(x)); guardar(); $('d-menu').close(); pintar(); avisar('🗑️ Borrados.')
+    // También las jornadas abiertas de días anteriores ya enviadas (si cambiaron después de enviarse, enviado es null y se quedan)
+    const v = enviadosViejos()
+    if (!v.registros.length && !v.jornadas.length && !v.freezers.length) return avisar('No hay registros enviados de días anteriores.')
+    if (!confirm(`¿Borrar del teléfono ${v.registros.length} registros${v.jornadas.length ? `, ${v.jornadas.length} jornadas` : ''}${v.freezers.length ? ` y ${v.freezers.length} limpiezas de freezers` : ''} ya enviados? Hacelo solo si la oficina te confirmó que los recibió.`)) return
+    const claves = quitarViejos(v); guardar(); $('d-menu').close(); pintar(); avisar('🗑️ Borrados.')
+    for (const c of claves) soltarMiniatura(c)
+    fotosBorrar(claves).catch(() => {})
   })
   $('btn-salir').addEventListener('click', () => { E.sesion = null; guardar(); $('d-menu').close(); arrancar() })
   for (const b of document.querySelectorAll('[data-cerrar]')) b.addEventListener('click', () => b.closest('dialog').close())
@@ -604,4 +1243,8 @@
   navigator.storage?.persist?.().catch(() => {})
 
   arrancar()
+  programarPaquete(0)
+  // Al volver a la app (pudo pasar mucho rato con los temporizadores frenados) se rearma el archivo
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') programarPaquete(0) })
+  if ('indexedDB' in window && !estadoDanado) limpiarFotosHuerfanas().catch(() => {})
 })()

@@ -61,6 +61,8 @@
         <select id="f-rep"></select>
       </label>
       <section class="resumen" id="resumen" aria-live="polite"></section>
+      <!-- Mi jornada: solo hoy, separada de las visitas a clientes -->
+      <section id="jornada" class="jornada-zona" aria-label="Mi jornada" hidden></section>
       <main id="lista" class="lista"></main>
     </div>
     <div id="sec-venc" hidden>
@@ -143,6 +145,25 @@
       </div>
     </form>
   </dialog>
+
+  <!-- Terminar la jornada / observación -->
+  <dialog id="d-jornada" class="hoja">
+    <form id="form-jornada" method="dialog">
+      <h2 id="dj-titulo">Terminar jornada</h2>
+      <div id="dj-resumen" class="jor-resumen"></div>
+      <label><span id="dj-obs-t">Observación (opcional)</span>
+        <textarea id="dj-obs" rows="3" maxlength="300" placeholder="Ej: me demoré en un cliente, salí antes por un trámite…"></textarea>
+      </label>
+      <p id="dj-error" class="error" role="alert"></p>
+      <div class="fila-btn">
+        <button type="button" class="btn btn-link" data-cerrar>Cancelar</button>
+        <button type="submit" class="btn btn-prim" value="ok" id="dj-ok">⏹️ Terminar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Cámara para las fotos de los freezers (abre la cámara trasera directo en Android) -->
+  <input type="file" id="fz-camara" accept="image/*" capture="environment" hidden>
 
   <div id="aviso" class="aviso" role="status" hidden></div>
 
