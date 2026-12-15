@@ -10,7 +10,7 @@
  */
 (() => {
   'use strict'
-  const VERSION_APP = 'rr-v12'   // igual que VERSION en sw.js
+  const VERSION_APP = 'rr-v13'   // igual que VERSION en sw.js
   const CLAVE = 'rr-estado-v1'
   const DIAS = ['', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb']
   const DIAS_LARGO = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado']
@@ -293,7 +293,9 @@
   const JORNADA_MIN = 525
   const jornadaMin = () => Number(E.ruta?.jornada_min) > 0 ? Number(E.ruta.jornada_min) : JORNADA_MIN
   const jornadaDe = fecha => E.jornadas.find(j => j.fecha === fecha)
-  const exigible = iso => { const d = new Date(iso + 'T12:00:00').getDay(); return d >= 1 && d <= 5 && !esFeriado(iso) }
+  /** Supervisión (rr-v13): su jornada SOLO se registra: sin 8:45, sin faltantes, sin observación obligatoria y sin visitas ni freezers */
+  const esSup = () => Boolean(E.ruta?.supervision)
+  const exigible = iso => { if (esSup()) return false; const d = new Date(iso + 'T12:00:00').getDay(); return d >= 1 && d <= 5 && !esFeriado(iso) }
   /** Minutos como H:MM (8:45) */
   const hm = min => min == null ? '—' : `${min < 0 ? '-' : ''}${Math.floor(Math.abs(min) / 60)}:${dosD(Math.abs(min) % 60)}`
   /** Terminó (o va a terminar con ese fin) sin salir a la ruta: arrancó en la empresa, sin salida y con fin (no hay campo aparte) */
@@ -330,7 +332,7 @@
     const exigido = exigible(j.fecha) ? jornadaMin() : null
     const corta = exigido != null && jornada != null && jornada < exigido - TOLERANCIA_MIN
     return { jornada, empresa, clientes, visitas: solo ? 0 : hechas.length, traslados, fuera, corte: Math.floor(corte / 60000), exigido, corta, faltan: corta ? exigido - jornada : 0,
-      solo, pideObs: corta || solo }
+      solo, pideObs: !esSup() && (corta || solo) }
   }
   /** Minutos trabajados hasta ahora (descuenta el corte, también el que está en curso) */
   function minJornadaEnCurso(j, ahora = Date.now()) {
@@ -349,9 +351,9 @@
     if (j.fin) p.push(`⏹️ ${hora(j.fin)}`)
     return p.join(' · ')
   }
-  /** Por qué no se puede marcar la entrada a un cliente hoy ('' = se puede). En supervisión no hay jornada. */
+  /** Por qué no se puede marcar la entrada a un cliente hoy ('' = se puede). La supervisión no marca visitas. */
   function bloqueoEntrada() {
-    if (E.ruta?.supervision) return ''
+    if (esSup()) return 'La supervisión registra solo su jornada: no marca visitas.'
     return {
       sin: 'Empezá la jornada (arriba) para marcar entradas.',
       empresa: 'Marcá “🚗 Salgo a la ruta” (arriba) para marcar entradas.',
@@ -448,6 +450,11 @@
   // Terminar jornada / cambiar la observación
   let djJornada = null, djModo = null
   function resumenJornadaHtml(c, j) {
+    if (esSup()) return `<div class="jor-total"><b>⏱️ Jornada ${hm(c.jornada)}</b></div>
+      ${c.solo ? '<div class="jor-solo">🏢 Solo empresa: no saliste a la ruta</div>' : ''}
+      ${j.lugar_inicio === 'empresa' ? `<div><span>🏢 En la empresa</span><b>${hm(c.empresa)}</b></div>` : ''}
+      <div><span>🚗 En la ruta</span><b>${hm(c.traslados)}</b></div>
+      ${c.corte ? `<div><span>🍽️ Corte (no cuenta)</span><b>${hm(c.corte)}</b></div>` : ''}`
     const est = c.exigido == null ? `no se exige (${esFeriado(j.fecha) ? 'feriado' : diaNombre(j.fecha).toLowerCase()})`
       : c.corta ? `⚠️ faltan ${c.faltan} min` : '✅ cumple'
     return `<div class="jor-total${c.corta ? ' corta' : ''}"><b>⏱️ Jornada ${hm(c.jornada)}</b>${c.exigido != null ? ` de ${hm(c.exigido)}` : ''} · ${est}</div>
@@ -498,7 +505,7 @@
     j.gps_fin = g; j.enviado = null; guardar(); pintar()
   }
 
-  /** Bloque "⏱️ Mi jornada" (solo hoy y fuera de supervisión), bien separado de las visitas */
+  /** Bloque "⏱️ Mi jornada" (solo hoy; la supervisión solo la registra), bien separado de las visitas */
   function pintarJornada(mostrarlo) {
     $('jornada').hidden = !mostrarlo
     if (!mostrarlo) return
@@ -509,7 +516,7 @@
     let cuerpo = ''
     if (m === 'sin') {
       const enEmpresa = esDiaEmpresa(fHoy)
-      cuerpo = `<p class="jor-ayuda">${exigible(fHoy) ? `Hoy se piden ${hm(jornadaMin())} (el corte del mediodía no cuenta).` : 'Hoy no se exigen horas, pero la jornada se registra igual.'}</p>
+      cuerpo = `<p class="jor-ayuda">${esSup() ? 'La jornada se registra: no se exige un horario.' : exigible(fHoy) ? `Hoy se piden ${hm(jornadaMin())} (el corte del mediodía no cuenta).` : 'Hoy no se exigen horas, pero la jornada se registra igual.'}</p>
         <div class="jor-botones">${btn('empezar', `▶️ Empezar jornada ${enEmpresa ? '🏢 en la empresa' : '🚗 en ruta'}`, 'btn-jor btn-grande')}
           ${btn('empezar-otro', enEmpresa ? '🚗 Hoy no voy a la empresa' : '🏢 Hoy me pidieron ir a la empresa', 'btn-sec jor-solo-btn')}</div>`
     } else {
@@ -519,8 +526,8 @@
       const pct = exig ? Math.min(100, Math.round(min / exig * 100)) : 100
       cuerpo = `<div class="jor-marcas">${lineaMarcas(j)}</div>`
       if (m !== 'terminada') {
-        cuerpo += `<div class="jor-reloj"><b data-jornada="${esc(j.fecha)}">${hm(min)}</b> <small>${exig ? `de ${hm(exig)}` : 'hoy no se exige'}${m === 'corte' ? ' · en pausa' : ''}</small></div>
-          <div class="barra-hs" aria-hidden="true"><i style="width:${pct}%"></i></div>`
+        cuerpo += `<div class="jor-reloj"><b data-jornada="${esc(j.fecha)}">${hm(min)}</b> <small>${esSup() ? '' : exig ? `de ${hm(exig)}` : 'hoy no se exige'}${m === 'corte' ? ' · en pausa' : ''}</small></div>
+          ${esSup() ? '' : `<div class="barra-hs" aria-hidden="true"><i style="width:${pct}%"></i></div>`}`
       }
       if (m === 'empresa') cuerpo += `<div class="jor-botones">${btn('salgo', '🚗 Salgo a la ruta', 'btn-jor btn-grande')}</div>
           <div class="jor-botones${j.corte_inicio ? '' : ' dos'}">${j.corte_inicio ? '' : btn('corte', '🍽️ Corte del mediodía', 'btn-sec jor-solo-btn')}${btn('solo', '⏹️ Terminar sin salir a la ruta', 'btn-sec jor-solo-btn')}</div>`
@@ -779,7 +786,7 @@
       ${empresaTxt}`
 
     // Jornada (solo hoy y fuera de supervisión) y por qué no se puede marcar la entrada
-    pintarJornada(esHoy && !supervision)
+    pintarJornada(esHoy)      // también en supervisión (rr-v13): solo registra su jornada
     const bloqueo = esHoy ? bloqueoEntrada() : ''
 
     // Cartas
@@ -795,7 +802,7 @@
       if (!reg) {
         const estado = pasado ? '<span class="etiqueta">Sin registrar</span>' : `<span class="etiqueta">${horasPedidas(v.horas)}</span>`
         cuerpo = `<div class="linea"><span class="tenue">Pedido: ${horasPedidas(v.horas)}</span>${estado}</div>`
-        if (esHoy) cuerpo += `<div class="acciones">
+        if (esHoy && !supervision) cuerpo += `<div class="acciones">
             <button type="button" class="btn btn-ok" data-acc="entrada" data-id="${v.id}"${curso || bloqueo ? ' disabled' : ''}>▶️ Marcar entrada</button>
             <button type="button" class="btn btn-sec" data-acc="novisita" data-id="${v.id}" aria-label="No pude visitar ${esc(v.nombre)}">🚫 No</button>
           </div>${bloqueo ? `<div class="bloqueo">🔒 ${esc(bloqueo)}</div>` : ''}`

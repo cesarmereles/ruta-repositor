@@ -16,7 +16,7 @@ y se manda a la oficina como archivo por WhatsApp. En GitHub va **solo el códig
 - Días de empresa: lunes, miércoles y viernes (`oficina.dias` en la ruta). Si cae feriado (`feriados`), pasa al día
   hábil siguiente = lunes a viernes no feriado, nunca sábado ni domingo (lunes feriado → martes; viernes 25/12 → lunes 28/12,
   que ya era de empresa: queda uno solo). Misma regla que `rp_dia_empresa()` de Logicom App. Ese día la app avisa "🏢 Hoy venís a la empresa: enviá tu registro".
-- **Mi jornada** (bloque violeta arriba de las visitas, solo en el día de hoy; el usuario de supervisión no tiene jornada):
+- **Mi jornada** (bloque violeta arriba de las visitas, solo en el día de hoy; el usuario de supervisión también la tiene desde `rr-v13`, pero solo se REGISTRA, ver más abajo):
   - Se piden **8:45** de lunes a viernes que no sean feriado (`jornada_min` en la ruta, si no viene 525). El sábado se registra pero no se exige.
     Lo que importa es el total del día; el corte del mediodía es opcional (o de corrido) y no cuenta.
   - Botones: ▶️ Empezar jornada (🏢 en la empresa los días de empresa, 🚗 en ruta los demás; debajo, uno chico para la otra opción:
@@ -40,6 +40,11 @@ y se manda a la oficina como archivo por WhatsApp. En GitHub va **solo el códig
   - El envío (y "Guardar copia") lleva en `jornadas` TODAS las que siguen en el teléfono, como las visitas: Logicom App no duplica
     (repositor + fecha). Las no enviadas o cambiadas desde el último envío cuentan en "sin enviar".
     "Borrar lo ya enviado" borra también las jornadas enviadas de días anteriores (terminadas o abiertas) que no cambiaron después.
+- **Supervisión (`rr-v13`, etapa 2):** el usuario de supervisión (ve las rutas de todos) puede empezar la jornada (empresa o ruta), salir a la ruta,
+  hacer el corte y terminar, como un repositor. Solo se registra: no se le exige 8:45, no hay "faltan X min", ni barra de avance, ni observación obligatoria
+  (tampoco al terminar sin salir a la ruta), ni aviso de "visitas fuera de la jornada". El resumen muestra Jornada, En la empresa y En la ruta. **No marca visitas
+  ni freezers** (las cartas de los clientes son solo para mirar; "Marcar entrada" y "No" no aparecen). Va en `jornadas` del mismo archivo; en Logicom App solo la ve
+  quien tiene la herramienta "Evaluación de supervisión" (pestaña 🔍 Supervisión). Después de instalar en el servidor hay que actualizar los celulares a `rr-v13`.
 > ⛔ **No publicar rr-v12 en GitHub Pages hasta que la recepción de freezers (etapa 4) esté instalada en el servidor de Logicom App.**
 
 - **Limpieza de freezers** (solo freezers de la empresa que vienen en `freezers` de la ruta; en supervisión no se muestra):
