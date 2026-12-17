@@ -12,7 +12,7 @@
  */
 (() => {
   'use strict'
-  const VERSION_APP = 'rr-v14'   // igual que VERSION en sw.js
+  const VERSION_APP = 'rr-v15'   // igual que VERSION en sw.js
   const CLAVE = 'rr-estado-v1'
   const DIAS = ['', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb']
   const DIAS_LARGO = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado']
@@ -908,12 +908,15 @@
     a.fotos = a.fotos.filter(y => y !== x); tocarAuditoria(a); guardar(); pintar()
     soltarMiniatura(x.clave); fotosBorrar([x.clave]).catch(() => {})
   }
-  /** Auditorías para el archivo: las sin enviar o cambiadas (abiertas y cerradas; el servidor no duplica por id y toma la de
-   *  `generado` mayor). Por foto: 'nueva' (base64) o 'enviada' (ya se mandó, sin foto). Una foto que no se puede leer deja la
+  /** Auditorías para el archivo: todas las que siguen en el teléfono, abiertas y cerradas (rr-v15; el servidor no duplica por id,
+   *  toma la de `generado` mayor y cuenta como repetida la que no cambió). Por foto: 'nueva' (base64) o 'enviada' (ya se mandó, sin foto). Una foto que no se puede leer deja la
    *  auditoría "sin enviar" (se reintenta en el próximo envío); una que no está se manda sin ella, con aviso. */
   async function auditoriasArchivo() {
     const lista = [], incl = [], faltan = []
-    for (const a of E.auditorias.filter(x => !x.enviado).slice(0, AU_MAX_ARCHIVO)) {
+    // Todas las que siguen en el teléfono (como las jornadas): si un archivo no llega a la oficina, el siguiente la vuelve a traer.
+    // Tope del servidor: primero las pendientes, después las más recientes (así nunca se rechaza el archivo ni se pierde una pendiente).
+    const orden = [...E.auditorias].sort((x, y) => (!x.enviado ? 0 : 1) - (!y.enviado ? 0 : 1) || String(y.generado || '').localeCompare(String(x.generado || '')))
+    for (const a of orden.slice(0, AU_MAX_ARCHIVO)) {
       const fotos = [], viajan = [], fallan = [], descartar = []
       let error = false
       for (const x of a.fotos) {
@@ -1257,7 +1260,7 @@
       jornadas: jornadasIncl.map(([j]) => { const { enviado, enviada_antes, ...x } = j; return x }),
       // Limpiezas de freezers sin enviar o cambiadas (con las fotos que todavía no se mandaron)
       freezers: fz.lista,
-      // Auditorías de supervisión sin enviar o cambiadas (abiertas y cerradas; el servidor no duplica por id)
+      // Auditorías de supervisión: todas las que siguen en el teléfono (abiertas y cerradas; el servidor no duplica por id)
       auditorias: au.lista
     }
     const nombre = `registro-${r.nombre.replace(/[^A-Za-z0-9]+/g, '-')}-${hoy()}-${datos.generado.slice(11, 16).replace(':', '')}.txt`
@@ -1355,7 +1358,7 @@
       for (const [fid, clave] of fallan) { const x = a.fotos.find(y => y.id === fid); if (x?.clave === clave) x.fallos = (x.fallos || 0) + 1 }
       for (const [fid, clave] of descartar) { const x = a.fotos.find(y => y.id === fid); if (x?.clave === clave) { x.enviada = true; x.descartada = true; borrar.push(clave) } }
       for (const [fid, clave] of fotos) { const x = a.fotos.find(y => y.id === fid); if (x?.clave === clave) { x.enviada = true; borrar.push(clave) } }
-      if (igual && !pendiente) a.enviado = ahora
+      if (igual && !pendiente && !a.enviado) a.enviado = ahora   // las ya enviadas que viajan de nuevo no cambian su fecha
       if (igual || fotos.length) a.enviada_antes = true
     }
     borrar.push(...quitarViejos(enviadosViejos()))

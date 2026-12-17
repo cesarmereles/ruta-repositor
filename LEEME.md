@@ -51,7 +51,11 @@ y se manda a la oficina como archivo por WhatsApp. En GitHub va **solo el códig
     repositores de la ruta) → "▶️ Marcar entrada" → contador de tiempo → fotos opcionales (hasta 10, JPEG achicado, en IndexedDB) → 6 tildes grandes Sí / No / No aplica
     (tocar de nuevo desmarca) → observación (500) → "⏹️ Marcar salida" (avisa si faltan tildes). Una sola abierta a la vez; cada toque se guarda: se puede cerrar la app y seguir.
     "Cancelar" borra una abierta que todavía no se envió.
-  - Va en el archivo como `auditorias` (📲 y "Guardar copia"): las sin enviar o cambiadas, abiertas y cerradas, con `id`, `generado` y fotos `nueva` (base64) / `enviada`.
+  - **rr-v15:** las auditorías que siguen en el teléfono (abiertas y cerradas) viajan SIEMPRE en cada archivo, como las jornadas: si un archivo no llega a la oficina
+    (compartir dice "ok" pero no se subió), el siguiente la vuelve a traer y la oficina cuenta como repetida la que ya tiene. Las ya enviadas llevan sus fotos como `enviada`
+    (sin bytes). Tope de 100 por archivo: primero las pendientes, después las más recientes. El contador "Enviar a la oficina (N)" sigue contando solo lo pendiente de verdad.
+    "Borrar lo ya enviado" y el borrado de fotos enviadas no cambian. Los celulares de supervisión hay que actualizarlos a `rr-v15`.
+  - Va en el archivo como `auditorias` (📲 y "Guardar copia"): (desde rr-v15, todas las del teléfono; antes solo las sin enviar o cambiadas), abiertas y cerradas, con `id`, `generado` y fotos `nueva` (base64) / `enviada`.
     Reenviar no duplica (el servidor es idempotente por `id`); al cerrar una ya enviada se reenvía con `salida` y `generado` nuevo. Solo se registra: sin horas exigidas ni avisos.
   - Foto ilegible o dañada: se reintenta en los próximos envíos (tope `FZ_MAX_FALLOS`, igual que freezers; 1 si es de un día anterior); después la auditoría se manda sin ella,
     la foto queda "⚠️ foto perdida" (no viaja más, no repite el aviso) y la auditoría llega a "enviada". Una foto que no se encuentra se manda sin ella de una vez.
