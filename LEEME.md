@@ -45,6 +45,17 @@ y se manda a la oficina como archivo por WhatsApp. En GitHub va **solo el códig
   (tampoco al terminar sin salir a la ruta), ni aviso de "visitas fuera de la jornada". El resumen muestra Jornada, En la empresa y En la ruta. **No marca visitas
   ni freezers** (las cartas de los clientes son solo para mirar; "Marcar entrada" y "No" no aparecen). Va en `jornadas` del mismo archivo; en Logicom App solo la ve
   quien tiene la herramienta "Evaluación de supervisión" (pestaña 🔍 Supervisión). Después de instalar en el servidor hay que actualizar los celulares a `rr-v13`.
+- **Auditorías de supervisión (`rr-v14`, etapa 3):** solo para el usuario de supervisión. En la pantalla de hoy, bloque "🔍 Auditorías" con el resumen del día
+  (cantidad y ⏱️ tiempo total en clientes; la abierta cuenta en vivo en pantalla, el servidor suma solo las cerradas).
+  - "🔍 Nueva auditoría": se elige el cliente de las rutas (buscador por código o nombre) y el repositor auditado (por defecto el de esa visita de hoy, editable entre los
+    repositores de la ruta) → "▶️ Marcar entrada" → contador de tiempo → fotos opcionales (hasta 10, JPEG achicado, en IndexedDB) → 6 tildes grandes Sí / No / No aplica
+    (tocar de nuevo desmarca) → observación (500) → "⏹️ Marcar salida" (avisa si faltan tildes). Una sola abierta a la vez; cada toque se guarda: se puede cerrar la app y seguir.
+    "Cancelar" borra una abierta que todavía no se envió.
+  - Va en el archivo como `auditorias` (📲 y "Guardar copia"): las sin enviar o cambiadas, abiertas y cerradas, con `id`, `generado` y fotos `nueva` (base64) / `enviada`.
+    Reenviar no duplica (el servidor es idempotente por `id`); al cerrar una ya enviada se reenvía con `salida` y `generado` nuevo. Solo se registra: sin horas exigidas ni avisos.
+  - Foto ilegible o dañada: se reintenta en los próximos envíos (tope `FZ_MAX_FALLOS`, igual que freezers; 1 si es de un día anterior); después la auditoría se manda sin ella,
+    la foto queda "⚠️ foto perdida" (no viaja más, no repite el aviso) y la auditoría llega a "enviada". Una foto que no se encuentra se manda sin ella de una vez.
+  - **Necesita** que la ruta de supervisión traiga `repositor_id` en cada visita (junto a `repositor`); si no, avisa que se genere la ruta de nuevo. Prueba: "🧪 Probar como supervisión (ejemplo)" en el inicio.
 > ⛔ **No publicar rr-v12 en GitHub Pages hasta que la recepción de freezers (etapa 4) esté instalada en el servidor de Logicom App.**
 
 - **Limpieza de freezers** (solo freezers de la empresa que vienen en `freezers` de la ruta; en supervisión no se muestra):
@@ -86,6 +97,8 @@ Solo empresa: un día de empresa, ▶️ Empezar → "⏹️ Terminar sin salir 
 
 Freezers: con los datos de ejemplo, lunes (cliente 90001, dos freezers) o viernes (90014, uno): marcar entrada → "📷 Antes" (en la PC
 elegir una imagen) → "📷 Después" → salida → 📲 Enviar → "¿Ya lo mandaste?" Sí → las fotos quedan "✅ enviada" y se borran del teléfono.
+
+Auditorías (supervisión): inicio → "🧪 Probar como supervisión (ejemplo)" → teléfono 3764000000, PIN 1234 → bloque 🔍 Auditorías → Nueva auditoría → elegir cliente → Marcar entrada → foto (elegir imagen) → tildes → Marcar salida → 📲 Enviar o 💾 Guardar copia (menú ☰): el archivo trae `auditorias`.
 
 ## Archivos
 | Archivo | Qué es |

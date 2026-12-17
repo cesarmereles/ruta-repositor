@@ -78,3 +78,13 @@ function vencimientosPrueba() {
     v(5, 90010, 'MINIMERCADO ROSITA (PRUEBA)', 'P006', 'BARRITA CEREAL FRUTILLA X 23G (PRUEBA)', 3, -2)
   ]
 }
+
+/** Ruta de PRUEBA de supervisión (rr-v14): la misma de arriba pero con supervisión y dos repositores inventados con su id
+ *  (así llega de Logicom App: cada visita trae `repositor` y `repositor_id`). Mismo teléfono y PIN; sin freezers. */
+const RUTA_PRUEBA_SUP = {
+  ...RUTA_PRUEBA,
+  supervision: true,
+  repositor: { ...RUTA_PRUEBA.repositor, id: 9100, nombre: 'SUPERVISION PRUEBA' },
+  freezers: {},
+  visitas: RUTA_PRUEBA.visitas.map((v, i) => ({ ...v, repositor: i % 2 ? 'REPO DOS (PRUEBA)' : 'REPO UNO (PRUEBA)', repositor_id: i % 2 ? 9002 : 9001 }))
+}

@@ -21,6 +21,7 @@
       <input type="file" id="archivo-ruta" accept=".json,.txt,application/json,text/plain" hidden>
     </label>
     <button type="button" class="btn btn-sec" id="btn-demo">🧪 Probar con datos de ejemplo</button>
+    <button type="button" class="btn btn-sec" id="btn-demo-sup">🧪 Probar como supervisión (ejemplo)</button>
     <p id="inicio-error" class="error" role="alert"></p>
   </main>
 
@@ -63,6 +64,8 @@
       <section class="resumen" id="resumen" aria-live="polite"></section>
       <!-- Mi jornada: solo hoy, separada de las visitas a clientes -->
       <section id="jornada" class="jornada-zona" aria-label="Mi jornada" hidden></section>
+      <!-- Auditorías (solo supervisión, rr-v14) -->
+      <section id="auditoria" class="jornada-zona" aria-label="Auditorías" hidden></section>
       <main id="lista" class="lista"></main>
     </div>
     <div id="sec-venc" hidden>
@@ -161,6 +164,26 @@
       </div>
     </form>
   </dialog>
+
+  <!-- Nueva auditoría (solo supervisión) -->
+  <dialog id="d-auditoria" class="hoja">
+    <form id="form-auditoria" method="dialog">
+      <h2>🔍 Nueva auditoría</h2>
+      <label>Buscar cliente
+        <input id="au-buscar" type="search" placeholder="Código o nombre" autocomplete="off">
+      </label>
+      <div id="au-clientes" class="au-clientes"></div>
+      <label>Repositor auditado
+        <select id="au-rep"></select>
+      </label>
+      <p id="au-error" class="error" role="alert"></p>
+      <div class="fila-btn">
+        <button type="button" class="btn btn-link" data-cerrar>Cancelar</button>
+        <button type="submit" class="btn btn-ok" value="ok">▶️ Marcar entrada</button>
+      </div>
+    </form>
+  </dialog>
+  <input type="file" id="au-camara" accept="image/*" capture="environment" hidden>
 
   <!-- Cámara para las fotos de los freezers (abre la cámara trasera directo en Android) -->
   <input type="file" id="fz-camara" accept="image/*" capture="environment" hidden>

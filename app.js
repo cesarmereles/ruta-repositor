@@ -7,10 +7,12 @@
  * corte del mediodía opcional y terminar (o terminar sin salir a la ruta: "solo empresa"). Va en el mismo archivo ("jornadas"): todas las que siguen en el teléfono (como las visitas).
  * Limpieza de freezers (E.freezers, una por freezer y día): foto antes y después + observación. Las fotos viven en IndexedDB
  * (no en localStorage) y se borran del teléfono cuando el envío se confirma.
+ * Auditorías (rr-v14, solo la supervisión: E.auditorias): entrada en un cliente, contador, fotos opcionales (también en IndexedDB),
+ * 6 tildes Sí/No/No aplica, observación y salida. Solo se registra. Van en la clave "auditorias" del mismo archivo.
  */
 (() => {
   'use strict'
-  const VERSION_APP = 'rr-v13'   // igual que VERSION en sw.js
+  const VERSION_APP = 'rr-v14'   // igual que VERSION en sw.js
   const CLAVE = 'rr-estado-v1'
   const DIAS = ['', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb']
   const DIAS_LARGO = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado']
@@ -34,9 +36,10 @@
     e.articulos ??= []
     e.jornadas ??= []     // estados guardados antes de la jornada
     e.freezers ??= []     // limpiezas de freezers (estados guardados antes de rr-v12)
+    e.auditorias ??= []   // auditorías de supervisión (estados guardados antes de rr-v14)
     return e
   }
-  function nuevo() { return { ruta: null, sesion: null, registros: [], articulos: [], jornadas: [], freezers: [] } }
+  function nuevo() { return { ruta: null, sesion: null, registros: [], articulos: [], jornadas: [], freezers: [], auditorias: [] } }
   function guardar() {
     try { localStorage.setItem(CLAVE, JSON.stringify(E)) }
     catch { avisar('⚠️ No se pudo guardar en el teléfono. No cierres la app y avisá a la oficina.'); return false }
@@ -102,13 +105,14 @@
   function mostrar(id) {
     for (const v of ['v-inicio', 'v-ingreso', 'v-ruta']) $(v).hidden = v !== id
   }
+  const esDemo = () => [RUTA_PRUEBA.repositor.id, RUTA_PRUEBA_SUP.repositor.id].includes(E.ruta?.repositor.id)
   function arrancar() {
     if (!E.ruta) return mostrar('v-inicio')
     if (!E.sesion || E.sesion.fecha !== hoy()) {
       $('ingreso-nombre').textContent = `Hola, ${E.ruta.repositor.nombre}`
       $('in-pin').value = ''
       // Ruta de ejemplo: los datos de prueba son públicos (están en datos-prueba.js), se muestran para poder entrar
-      const demo = E.ruta.repositor.id === RUTA_PRUEBA.repositor.id
+      const demo = esDemo()
       $('ingreso-prueba').hidden = !demo
       if (demo) $('ingreso-prueba').textContent = `🧪 Datos de ejemplo: teléfono ${RUTA_PRUEBA.repositor.telefono} · PIN 1234`
       return mostrar('v-ingreso')
@@ -126,8 +130,8 @@
     return r
   }
   function usarRuta(r) {
-    const pendientes = E.registros.filter(x => !x.enviado).length + E.jornadas.filter(j => !j.enviado).length
-    if (E.ruta && E.ruta.repositor.id !== r.repositor.id && (E.registros.length || E.jornadas.length || E.freezers.length || E.articulos.some(a => a.estado === 'activo'))) {
+    const pendientes = E.registros.filter(x => !x.enviado).length + E.jornadas.filter(j => !j.enviado).length + E.auditorias.filter(a => !a.enviado).length
+    if (E.ruta && E.ruta.repositor.id !== r.repositor.id && (E.registros.length || E.jornadas.length || E.freezers.length || E.auditorias.length || E.articulos.some(a => a.estado === 'activo'))) {
       throw new Error(`Esta ruta es de ${r.repositor.nombre} y en el teléfono hay registros de ${E.ruta.repositor.nombre}. Enviálos a la oficina antes de cambiar.`)
     }
     const mismo = E.ruta && E.ruta.repositor.id === r.repositor.id
@@ -592,7 +596,7 @@
   /** Fotos de IndexedDB que ya no están en E.freezers (p. ej. se cerró la app justo al sacarla). Las de los últimos
    *  10 minutos se dejan (puede estar guardándose una); la hora sale del final de la clave. */
   async function limpiarFotosHuerfanas() {
-    const usadas = new Set(E.freezers.flatMap(f => [f.antes?.clave, f.despues?.clave]).filter(Boolean))
+    const usadas = new Set([...E.freezers.flatMap(f => [f.antes?.clave, f.despues?.clave]), ...E.auditorias.flatMap(a => a.fotos.map(x => x.clave))].filter(Boolean))
     const claves = await fotosTx('readonly', st => st.getAllKeys())
     const viejas = (claves || []).filter(c => !usadas.has(c) && !(Date.now() - parseInt(String(c).split('-').pop(), 36) <= 10 * 60000))
     await fotosBorrar(viejas)
@@ -725,6 +729,218 @@
       ${esHoy && !enCursoAca ? `<div class="bloqueo">🔒 ${esc(FZ_BLOQUEO)}</div>` : ''}</details>`
   }
 
+  // ---------- Auditorías de la supervisión (rr-v14) ----------
+  // Solo con esSup(). Una sola abierta a la vez (E.auditorias, salida null). Se guarda en cada cambio: se puede cerrar la app y seguir.
+  // Solo se registra: sin horas exigidas ni avisos. El tiempo en clientes = suma de (salida - entrada); las abiertas cuentan en
+  // pantalla en vivo, pero el servidor solo suma las cerradas. Las fotos van en IndexedDB (como las de freezers).
+  const AU_TILDES = [
+    ['repositor_presente', 'Repositor presente en el cliente'], ['freezer_limpio', 'Freezer limpio y en orden'],
+    ['gondola_ordenada', 'Góndola / exhibición ordenada'], ['fechas_vigentes', 'Productos con fecha vigente (sin vencidos)'],
+    ['marketing_precios', 'Material de marketing y precios colocados'], ['reposicion_stock', 'Reposición / stock adecuado']
+  ]
+  const AU_VALORES = [['si', 'Sí'], ['no', 'No'], ['na', 'No aplica']]
+  const AU_MAX_FOTOS = 10, AU_MAX_OBS = 500, AU_MAX_ARCHIVO = 100, AU_MAX_BYTES = 1000000
+  const auditoriaAbierta = () => E.auditorias.find(a => !a.salida)
+  /** Minutos en el cliente (la abierta, hasta ahora) */
+  const minAuditoria = (a, ahora = Date.now()) => Math.max(0, Math.round(((a.salida ? new Date(a.salida).getTime() : ahora) - new Date(a.entrada).getTime()) / 60000))
+  /** Copia sin "enviado" (para saber si cambió mientras se compartía) */
+  const fotoAuditoria = a => JSON.stringify({ ...a, enviado: null, enviada_antes: null })
+  /** Cualquier cambio: nueva versión (generado) y queda para enviar */
+  const tocarAuditoria = a => { a.generado = isoLocal(); a.enviado = null }
+  /** Repositores de la ruta de supervisión (con id) y clientes (con los repositores de cada uno) */
+  function datosAuditoria() {
+    const reps = new Map(), clientes = new Map(), dow = new Date().getDay()
+    for (const v of E.ruta?.visitas || []) {
+      if (v.repositor_id) reps.set(v.repositor_id, v.repositor || `Repositor ${v.repositor_id}`)
+      const c = clientes.get(v.cliente) || { cliente: v.cliente, nombre: v.nombre, reps: [], hoy: null }
+      if (v.repositor_id) { c.reps.push(v.repositor_id); if (v.dia === dow && !c.hoy) c.hoy = v.repositor_id }
+      clientes.set(v.cliente, c)
+    }
+    return { reps, clientes: [...clientes.values()].sort((a, b) => a.nombre.localeCompare(b.nombre)) }
+  }
+  function textoResumenAud() {
+    const h = hoy(), lista = E.auditorias.filter(a => a.fecha === h)
+    const min = lista.reduce((s, a) => s + minAuditoria(a), 0)
+    return `<b>${lista.length}</b> ${lista.length === 1 ? 'auditoría' : 'auditorías'} hoy · ⏱️ <b>${textoHoras(min)}</b> en clientes`
+  }
+  function pintarResumenAud() { const el = document.querySelector('[data-aud-resumen]'); if (el) el.innerHTML = textoResumenAud() }
+
+  function pintarAuditoria(mostrarlo) {
+    const z = $('auditoria')
+    z.hidden = !(esSup() && mostrarlo)
+    if (z.hidden) return
+    const a = auditoriaAbierta(), h = hoy()
+    let cuerpo
+    if (!a) {
+      cuerpo = `<button type="button" class="btn btn-prim btn-grande" data-au="nueva">🔍 Nueva auditoría</button>`
+    } else {
+      const fotos = a.fotos.map(x => `<div class="au-foto">${x.enviada
+        ? `<span class="fz-enviada">${x.descartada ? '⚠️ foto perdida' : `✅ enviada ${hora(x.hora)}`}</span>`
+        : `<img class="fz-mini" data-foto="${esc(x.clave)}" alt="Foto de la auditoría"><small>${hora(x.hora)}</small><button type="button" class="btn btn-link" data-au="delfoto" data-fid="${esc(x.id)}" aria-label="Quitar la foto">✖ Quitar</button>`}</div>`).join('')
+      const tildes = AU_TILDES.map(([k, txt]) => `<div class="au-til"><div class="au-til-t">${esc(txt)}</div><div class="au-opc">${AU_VALORES.map(([v, t]) =>
+        `<button type="button" class="btn au-op au-${v}" data-au="til" data-k="${k}" data-v="${v}" aria-pressed="${a.tildes[k] === v}">${t}</button>`).join('')}</div></div>`).join('')
+      cuerpo = `<article class="carta curso au-abierta">
+          <h3>${esc(a.cliente_nombre || `Cliente ${a.cliente}`)}</h3>
+          <div class="linea"><span>👤 ${esc(a.repositor_nombre)} · entrada ${a.fecha !== h ? fechaCorta(a.fecha) + ' ' : ''}${hora(a.entrada)}</span><span class="etiqueta">En el cliente</span></div>
+          <div class="reloj" data-desde="${esc(a.entrada)}">${textoHoras(minAuditoria(a))}</div>
+          <div class="au-fotos">${fotos}</div>
+          <button type="button" class="btn btn-sec" data-au="foto"${a.fotos.length >= AU_MAX_FOTOS ? ' disabled' : ''}>📷 Sacar foto (${a.fotos.length}/${AU_MAX_FOTOS})</button>
+          ${tildes}
+          <label>Observación (opcional)
+            <textarea class="fz-obs" rows="3" maxlength="${AU_MAX_OBS}" data-auobs="1" placeholder="Qué viste, qué quedó pendiente…">${esc(a.observacion)}</textarea>
+          </label>
+          <div class="acciones">
+            <button type="button" class="btn btn-salida" data-au="salida">⏹️ Marcar salida</button>
+            <button type="button" class="btn btn-link" data-au="cancelar">Cancelar</button>
+          </div>
+        </article>`
+    }
+    const cerradas = E.auditorias.filter(x => x.salida && x.fecha === h).sort((x, y) => x.entrada.localeCompare(y.entrada))
+      .map(x => `<div class="au-cerrada${x.enviado ? ' enviada' : ''}"><span>${hora(x.entrada)}–${hora(x.salida)} · ${esc(x.cliente_nombre || x.cliente)}</span><span class="tenue">${esc(x.repositor_nombre)} · ${textoHoras(minAuditoria(x))}${x.enviado ? ' · ✅ enviada' : ''}</span></div>`).join('')
+    z.innerHTML = `<div class="jornada au-zona"><h2><span>🔍 Auditorías</span></h2>
+        <div class="au-resumen" data-aud-resumen>${textoResumenAud()}</div>${cuerpo}${cerradas}</div>`
+    cargarMiniaturas().catch(() => {})
+  }
+
+  // Nueva auditoría: cliente (con buscador) + repositor auditado + entrada
+  let auCliente = null
+  function pintarListaClientes() {
+    const q = $('au-buscar').value.trim().toLowerCase(), { clientes } = datosAuditoria()
+    const lista = clientes.filter(c => !q || String(c.cliente).includes(q) || c.nombre.toLowerCase().includes(q)).slice(0, 60)
+    $('au-clientes').innerHTML = lista.map(c => `<button type="button" class="au-cli" data-cli="${c.cliente}" aria-pressed="${c.cliente === auCliente}">${esc(c.nombre)} <small>· ${c.cliente}</small></button>`).join('')
+      || '<p class="tenue">No hay clientes con eso.</p>'
+  }
+  function elegirClienteAud(cliente) {
+    auCliente = cliente
+    const { reps, clientes } = datosAuditoria(), c = clientes.find(x => x.cliente === cliente)
+    $('au-rep').innerHTML = [...reps].sort((x, y) => x[1].localeCompare(y[1])).map(([id, n]) => `<option value="${id}">${esc(n)}</option>`).join('')
+    $('au-rep').value = String(c?.hoy ?? c?.reps[0] ?? '')
+    pintarListaClientes()
+  }
+  function abrirAuditoria() {
+    if (!esSup()) return
+    if (auditoriaAbierta()) return avisar('Ya tenés una auditoría abierta: marcá su salida primero.')
+    if (!datosAuditoria().reps.size) return avisar('La ruta no trae el ID de cada repositor. Pedile a la oficina que la genere de nuevo (Logicom App actualizada).', 8000)
+    auCliente = null
+    $('au-buscar').value = ''; $('au-error').textContent = ''; $('au-rep').innerHTML = ''
+    pintarListaClientes()
+    $('d-auditoria').showModal()
+  }
+  function guardarAuditoriaNueva(ev) {
+    if (ev.submitter?.value !== 'ok') return
+    ev.preventDefault()
+    const err = $('au-error'), repId = +$('au-rep').value
+    const { reps, clientes } = datosAuditoria(), c = clientes.find(x => x.cliente === auCliente)
+    if (!c) return void (err.textContent = 'Elegí el cliente.')
+    if (!repId || !reps.has(repId)) return void (err.textContent = 'Elegí el repositor auditado.')
+    if (auditoriaAbierta()) { $('d-auditoria').close(); return avisar('Ya tenés una auditoría abierta.') }
+    const ahora = isoLocal()
+    E.auditorias.push({
+      id: `${E.ruta.repositor.id}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`,
+      cliente: c.cliente, cliente_nombre: c.nombre, repositor_id: repId, repositor_nombre: reps.get(repId),
+      fecha: ahora.slice(0, 10), entrada: ahora, salida: null, tildes: {}, observacion: '', generado: ahora, fotos: [], enviado: null
+    })
+    guardar(); $('d-auditoria').close(); pintar()
+    avisar(`▶️ Entrada ${hora(ahora)} en ${c.nombre}`)
+  }
+  function salidaAuditoria(a) {
+    if (a.salida) return
+    const faltan = AU_TILDES.filter(([k]) => !a.tildes[k]).length
+    if (a.fecha !== hoy() && !confirm(`La entrada fue el ${a.fecha.split('-').reverse().join('/')} a las ${hora(a.entrada)} (${textoHoras(minAuditoria(a))}). ¿Marcar la salida igual?`)) return
+    if (faltan && !confirm(`Faltan ${faltan} ${faltan === 1 ? 'tilde' : 'tildes'} sin responder. ¿Marcar la salida igual?`)) return
+    const ahora = isoLocal()
+    a.salida = ahora < a.entrada ? a.entrada : ahora   // el reloj del teléfono pudo atrasarse: nunca antes de la entrada
+    tocarAuditoria(a); guardar(); pintar()
+    avisar(`⏹️ Salida ${hora(a.salida)} · ${textoHoras(minAuditoria(a))} en ${a.cliente_nombre}`)
+  }
+  function cancelarAuditoria(a) {
+    if (a.enviada_antes) return avisar('Esta auditoría ya se envió (abierta): no se puede cancelar. Marcá la salida.', 6000)
+    if (!confirm(`¿Cancelar la auditoría en ${a.cliente_nombre}? Se borran la hora de entrada, las fotos y los tildes.`)) return
+    const claves = a.fotos.map(x => x.clave)
+    E.auditorias = E.auditorias.filter(x => x !== a); guardar(); pintar()
+    for (const c of claves) soltarMiniatura(c)
+    fotosBorrar(claves).catch(() => {})
+  }
+  function tildarAuditoria(a, k, v) {
+    if (a.salida || !AU_TILDES.some(([x]) => x === k) || !AU_VALORES.some(([x]) => x === v)) return
+    if (a.tildes[k] === v) delete a.tildes[k]; else a.tildes[k] = v   // tocarlo de nuevo lo desmarca
+    tocarAuditoria(a); guardar(); pintar()
+  }
+  function cambiarObsAuditoria(a, texto) {
+    a.observacion = texto.trim().slice(0, AU_MAX_OBS); tocarAuditoria(a)
+    guardar(); actualizarBotonEnviar()   // sin pintar: no se pierde lo que está escribiendo
+  }
+  let auFotoPara = null
+  function pedirFotoAuditoria(a) {
+    if (a.fotos.length >= AU_MAX_FOTOS) return avisar(`Máximo ${AU_MAX_FOTOS} fotos por auditoría.`)
+    auFotoPara = a.id
+    $('au-camara').value = ''
+    $('au-camara').click()
+  }
+  async function fotoAuditoriaElegida(file) {
+    const a = E.auditorias.find(x => x.id === auFotoPara); auFotoPara = null
+    if (!a || !file || a.salida) return
+    let blob
+    try { blob = await achicarFoto(file) } catch (e) { return avisar(`⚠️ ${e.message || 'No se pudo usar la foto.'}`, 6000) }
+    if (blob.size > AU_MAX_BYTES) return avisar('⚠️ La foto quedó muy pesada. Probá de nuevo.', 6000)
+    if (a.fotos.length >= AU_MAX_FOTOS) return avisar(`Máximo ${AU_MAX_FOTOS} fotos por auditoría.`)
+    const t = Date.now().toString(36), fid = `f${t}${Math.random().toString(36).slice(2, 4)}`
+    const clave = `aud-${a.id}-${fid}-${t}`   // la hora va al final (limpiarFotosHuerfanas)
+    // Durante los await la auditoría pudo borrarse o cerrarse: se revalida antes de guardar y después
+    const vigente = () => E.auditorias.includes(a) && !a.salida
+    if (!vigente()) return
+    try { await fotoGuardar(clave, blob) } catch (e) {
+      return avisar(e?.name === 'QuotaExceededError'
+        ? '⚠️ No hay lugar en el teléfono para guardar la foto. Enviá a la oficina (las fotos enviadas se borran solas) y sacala de nuevo.'
+        : `⚠️ No se pudo guardar la foto (${e?.name || 'error'}). Probá de nuevo.`, 9000)
+    }
+    if (!vigente() || a.fotos.length >= AU_MAX_FOTOS) { fotosBorrar([clave]).catch(() => {}); return }
+    const x = { id: fid, clave, hora: isoLocal(), enviada: false }
+    const antes = { generado: a.generado, enviado: a.enviado }
+    a.fotos.push(x); tocarAuditoria(a)
+    if (!guardar()) { a.fotos.pop(); Object.assign(a, antes); fotosBorrar([clave]).catch(() => {}); pintar(); return }
+    pintar()
+    avisar(`📷 Foto guardada (${Math.round(blob.size / 1024)} KB)`)
+  }
+  function quitarFotoAuditoria(a, fid) {
+    const x = a.fotos.find(y => y.id === fid)
+    if (!x || x.enviada || a.salida) return
+    a.fotos = a.fotos.filter(y => y !== x); tocarAuditoria(a); guardar(); pintar()
+    soltarMiniatura(x.clave); fotosBorrar([x.clave]).catch(() => {})
+  }
+  /** Auditorías para el archivo: las sin enviar o cambiadas (abiertas y cerradas; el servidor no duplica por id y toma la de
+   *  `generado` mayor). Por foto: 'nueva' (base64) o 'enviada' (ya se mandó, sin foto). Una foto que no se puede leer deja la
+   *  auditoría "sin enviar" (se reintenta en el próximo envío); una que no está se manda sin ella, con aviso. */
+  async function auditoriasArchivo() {
+    const lista = [], incl = [], faltan = []
+    for (const a of E.auditorias.filter(x => !x.enviado).slice(0, AU_MAX_ARCHIVO)) {
+      const fotos = [], viajan = [], fallan = [], descartar = []
+      let error = false
+      for (const x of a.fotos) {
+        if (x.descartada === true) continue   // se dio por perdida en un envío anterior: no viaja
+        if (x.enviada === true) { fotos.push({ id: x.id, hora: x.hora, estado: 'enviada' }); continue }
+        const donde = `de la auditoría en ${a.cliente_nombre || a.cliente}`
+        let b, falla = null
+        try { b = await fotoLeer(x.clave); if (!b) { descartar.push([x.id, x.clave]); faltan.push(`no se encontró una foto ${donde}: se mandó sin ella`); continue } }
+        catch { falla = 'leer' }
+        if (!falla) {
+          try { fotos.push({ id: x.id, hora: x.hora, estado: 'nueva', foto: await blobABase64(b) }); viajan.push([x.id, x.clave]); continue }
+          catch { falla = 'convertir' }
+        }
+        // Foto que no se puede leer/convertir: se reintenta hasta el tope de envíos (como en freezers); después se manda
+        // la auditoría sin ella y la foto queda descartada (así la auditoría llega a "enviada" y no se repite el aviso)
+        if (fotoRendida(a, x)) { descartar.push([x.id, x.clave]); faltan.push(`no se pudo ${falla} una foto ${donde} en varios envíos (está dañada): se mandó sin ella`) }
+        else { error = true; fallan.push([x.id, x.clave]); faltan.push(`no se pudo ${falla} una foto ${donde} (queda para el próximo envío)`) }
+      }
+      incl.push([a, fotoAuditoria(a), viajan, error, fallan, descartar])
+      lista.push({
+        id: a.id, cliente: a.cliente, cliente_nombre: a.cliente_nombre, repositor_id: a.repositor_id, fecha: a.fecha,
+        entrada: a.entrada, salida: a.salida || null, tildes: { ...a.tildes }, observacion: a.observacion || '', generado: a.generado, fotos
+      })
+    }
+    return { lista, incl, faltan }
+  }
+
   // ---------- Pintar ----------
   function pintar() {
     const r = E.ruta, fHoy = hoy()
@@ -787,6 +1003,7 @@
 
     // Jornada (solo hoy y fuera de supervisión) y por qué no se puede marcar la entrada
     pintarJornada(esHoy)      // también en supervisión (rr-v13): solo registra su jornada
+    pintarAuditoria(esHoy)    // solo supervisión (rr-v14)
     const bloqueo = esHoy ? bloqueoEntrada() : ''
 
     // Cartas
@@ -853,6 +1070,7 @@
     + E.articulos.filter(a => !a.enviado || a.actualizado > a.enviado).length
     + E.jornadas.filter(j => !j.enviado).length
     + E.freezers.filter(limpiezaParaEnviar).length
+    + E.auditorias.filter(a => !a.enviado).length
 
   // ---------- Vencimientos ----------
   // Etapas: 60 días → aviso al grupo · 30 → vendedor + supervisor deciden · 10 → regalar
@@ -959,6 +1177,7 @@
     for (const el of document.querySelectorAll('.reloj[data-desde]')) {
       el.textContent = textoHoras(Math.round((Date.now() - new Date(el.dataset.desde)) / 60000))
     }
+    pintarResumenAud()
     for (const el of document.querySelectorAll('[data-jornada]')) {
       const j = jornadaDe(el.dataset.jornada)
       if (j) el.textContent = hm(minJornadaEnCurso(j))
@@ -1026,6 +1245,7 @@
     const jornadasIncl = E.jornadas.map(j => [j, fotoJornada(j)])
     const registrosIncl = E.registros.filter(x => x.estado !== 'curso').map(x => [x, fotoRegistro(x)])
     const fz = await limpiezasArchivo()
+    const au = await auditoriasArchivo()
     const datos = {
       tipo: 'logicom-registro', version: 1, generado: isoLocal(),
       repositor: { id: r.id, nombre: r.nombre, telefono: r.telefono },
@@ -1036,14 +1256,16 @@
       // Marcas de jornada: todas (enviado solo sirve para el contador "sin enviar" y para "Borrar lo ya enviado")
       jornadas: jornadasIncl.map(([j]) => { const { enviado, enviada_antes, ...x } = j; return x }),
       // Limpiezas de freezers sin enviar o cambiadas (con las fotos que todavía no se mandaron)
-      freezers: fz.lista
+      freezers: fz.lista,
+      // Auditorías de supervisión sin enviar o cambiadas (abiertas y cerradas; el servidor no duplica por id)
+      auditorias: au.lista
     }
     const nombre = `registro-${r.nombre.replace(/[^A-Za-z0-9]+/g, '-')}-${hoy()}-${datos.generado.slice(11, 16).replace(':', '')}.txt`
     // .txt y no .json: Chrome en Android no deja compartir .json (da "Permission denied"). Adentro sigue siendo JSON.
-    return { vacio: archivoVacio(datos), registrosIncl, jornadasIncl, freezersIncl: fz.incl, faltan: fz.faltan,
+    return { vacio: archivoVacio(datos), registrosIncl, jornadasIncl, freezersIncl: fz.incl, auditoriasIncl: au.incl, faltan: fz.faltan, faltanAud: au.faltan,
       archivo: new File([JSON.stringify(datos, null, 1)], nombre, { type: 'text/plain' }) }
   }
-  const archivoVacio = d => !d.registros.length && !d.articulos.length && !d.jornadas.length && !d.freezers.length
+  const archivoVacio = d => !d.registros.length && !d.articulos.length && !d.jornadas.length && !d.freezers.length && !d.auditorias.length
   /** Vuelve a armar el archivo un rato después del último cambio (sin bloquear la pantalla). Uno por vez: si piden otro
    *  mientras se arma, se rearma una vez al terminar. Si falla, queda paqError (con su versión) para mostrarlo al tocar 📲. */
   function programarPaquete(ms = 400) {
@@ -1069,7 +1291,8 @@
   /** Aviso de fotos que no viajaron: error de lectura (queda para el próximo envío); dañada tras varios envíos (se mandó
    *  sin esa foto); no encontrada de hoy (no se mandó, se
    *  puede sacar de nuevo); no encontrada de un día anterior (se mandó sin esa foto, estado 'falta') */
-  function avisoFaltan(faltan) {
+  function avisoFaltan(faltan, faltanAud = []) {
+    const aud = faltanAud.length ? ` ⚠️ Auditorías: ${faltanAud.join('; ')}.` : ''
     const t = fn => faltan.filter(fn).map(x => x.texto)
     const errores = t(x => x.error), rendidas = t(x => x.rendida)
     const deHoy = t(x => !x.error && !x.rendida && x.hoy), viejas = t(x => !x.error && !x.rendida && !x.hoy)
@@ -1077,6 +1300,7 @@
       + (rendidas.length ? ` ⚠️ No se pudo leer ${rendidas.join(', ')} en varios envíos (está dañada): se mandó sin esa foto.` : '')
       + (deHoy.length ? ` ⚠️ No se encontró ${deHoy.join(', ')}: no se mandó. Sacala de nuevo con la visita en curso o avisá en la oficina.` : '')
       + (viejas.length ? ` ⚠️ No se encontró ${viejas.join(', ')}: se mandó sin esa foto.` : '')
+      + aud
   }
   function descargar(archivo) {
     const a = document.createElement('a'); a.href = URL.createObjectURL(archivo); a.download = archivo.name
@@ -1090,7 +1314,8 @@
     return {
       registros: E.registros.filter(x => x.enviado && x.fecha < h),
       jornadas: E.jornadas.filter(j => j.enviado && j.fecha < h),
-      freezers: E.freezers.filter(f => f.enviado && f.fecha < h)
+      freezers: E.freezers.filter(f => f.enviado && f.fecha < h),
+      auditorias: E.auditorias.filter(a => a.enviado && a.salida && a.fecha < h)   // las abiertas siguen editables: no se borran
     }
   }
   /** Saca del teléfono lo de enviadosViejos(); devuelve las claves de fotos que quedaban (para borrarlas de IndexedDB) */
@@ -1098,12 +1323,13 @@
     E.registros = E.registros.filter(x => !v.registros.includes(x))
     E.jornadas = E.jornadas.filter(j => !v.jornadas.includes(j))
     E.freezers = E.freezers.filter(f => !v.freezers.includes(f))
+    E.auditorias = E.auditorias.filter(a => !v.auditorias.includes(a))
     // Solo las fotos que ya se mandaron (las demás, si quedara alguna, las limpia limpiarFotosHuerfanas)
-    return v.freezers.flatMap(f => [f.antes, f.despues]).filter(x => x?.enviada === true).map(x => x.clave)
+    return [...v.freezers.flatMap(f => [f.antes, f.despues]), ...v.auditorias.flatMap(a => a.fotos)].filter(x => x?.enviada === true).map(x => x.clave)
   }
   /** El envío se confirmó: marca lo enviado, borra del teléfono las fotos enviadas (si no se volvieron a sacar mientras
    *  se compartía) y corre solo lo de "Borrar lo ya enviado" (sin preguntar: lo pidió Cesar para no llenar el teléfono). */
-  async function marcarEnviados(registrosIncl = [], jornadasIncl = [], freezersIncl = []) {
+  async function marcarEnviados(registrosIncl = [], jornadasIncl = [], freezersIncl = [], auditoriasIncl = []) {
     const ahora = isoLocal()
     // Solo las visitas que viajaron en este archivo y no cambiaron mientras se compartía (un GPS tardío la deja "sin enviar")
     for (const [x, foto] of registrosIncl) if (E.registros.includes(x) && !x.enviado && fotoRegistro(x) === foto) x.enviado = ahora
@@ -1120,6 +1346,17 @@
       for (const [c, clave] of fotos) if (f[c]?.clave === clave) { f[c].enviada = true; borrar.push(clave) }
       if (igual && !conPerdidas) f.enviado = ahora   // error de lectura (cualquier día) o foto de hoy que no está: queda "sin enviar"
       if (igual || fotos.length) f.enviada_antes = true
+    }
+    // Auditorías: igual que las limpiezas (cada foto que viajó queda "enviada"; si cambió mientras se compartía, sigue "sin enviar")
+    for (const [a, foto, fotos, pendiente, fallan = [], descartar = []] of auditoriasIncl) {
+      if (!E.auditorias.includes(a)) continue
+      const igual = fotoAuditoria(a) === foto
+      // Un envío más con la foto sin poder leer/convertir; la que ya llegó al tope se da por perdida (no viaja más)
+      for (const [fid, clave] of fallan) { const x = a.fotos.find(y => y.id === fid); if (x?.clave === clave) x.fallos = (x.fallos || 0) + 1 }
+      for (const [fid, clave] of descartar) { const x = a.fotos.find(y => y.id === fid); if (x?.clave === clave) { x.enviada = true; x.descartada = true; borrar.push(clave) } }
+      for (const [fid, clave] of fotos) { const x = a.fotos.find(y => y.id === fid); if (x?.clave === clave) { x.enviada = true; borrar.push(clave) } }
+      if (igual && !pendiente) a.enviado = ahora
+      if (igual || fotos.length) a.enviada_antes = true
     }
     borrar.push(...quitarViejos(enviadosViejos()))
     E.ultimo_envio = ahora; guardar(); pintar()
@@ -1146,8 +1383,8 @@
       if (compartir) {
         try {
           await navigator.share({ files: [p.archivo], title: 'Registro de visitas' })   // sin text: algunos WhatsApp descartan el archivo si va con texto
-          await marcarEnviados(p.registrosIncl, p.jornadasIncl, p.freezersIncl)
-          avisar('✅ Listo. Elegiste a quién mandarlo: tiene que ser el WhatsApp de la oficina.' + avisoFaltan(p.faltan), p.faltan.length ? 12000 : 5000)
+          await marcarEnviados(p.registrosIncl, p.jornadasIncl, p.freezersIncl, p.auditoriasIncl)
+          avisar('✅ Listo. Elegiste a quién mandarlo: tiene que ser el WhatsApp de la oficina.' + avisoFaltan(p.faltan, p.faltanAud), p.faltan.length || p.faltanAud.length ? 12000 : 5000)
           return
         } catch (e) {
           if (e.name === 'AbortError') return
@@ -1157,8 +1394,8 @@
       }
       descargar(p.archivo)
       if (confirm('Este teléfono no deja compartir directo. Se guardó el archivo en Descargas: mandalo por WhatsApp a la oficina. ¿Ya lo mandaste?')) {
-        await marcarEnviados(p.registrosIncl, p.jornadasIncl, p.freezersIncl)
-        if (p.faltan.length) avisar(avisoFaltan(p.faltan).trim(), 12000)
+        await marcarEnviados(p.registrosIncl, p.jornadasIncl, p.freezersIncl, p.auditoriasIncl)
+        if (p.faltan.length || p.faltanAud.length) avisar(avisoFaltan(p.faltan, p.faltanAud).trim(), 12000)
       }
     } finally { enviando = false; $('btn-enviar').disabled = false }
   }
@@ -1166,6 +1403,9 @@
   // ---------- Eventos ----------
   $('archivo-ruta').addEventListener('change', e => leerArchivo(e.target, $('inicio-error')))
   $('archivo-ruta-2').addEventListener('change', e => { $('d-menu').close(); leerArchivo(e.target) })
+  $('btn-demo-sup').addEventListener('click', () => {
+    try { usarRuta(validarRuta(structuredClone(RUTA_PRUEBA_SUP))) } catch (e) { $('inicio-error').textContent = e.message }
+  })
   $('btn-demo').addEventListener('click', () => {
     try {
       usarRuta(validarRuta(structuredClone(RUTA_PRUEBA)))
@@ -1183,8 +1423,8 @@
   $('vc-vence').addEventListener('input', mostrarEtapa)
   $('form-ingreso').addEventListener('submit', entrar)
   $('btn-volver').addEventListener('click', () => {
-    const demo = E.ruta?.repositor.id === RUTA_PRUEBA.repositor.id
-    const hay = E.registros.length + E.jornadas.length + E.freezers.length + (demo ? 0 : E.articulos.length)
+    const demo = esDemo()
+    const hay = E.registros.length + E.jornadas.length + E.freezers.length + E.auditorias.length + (demo ? 0 : E.articulos.length)
     if (hay && !confirm(`En el teléfono hay ${hay} registros guardados de ${E.ruta.repositor.nombre}. Si volvés al inicio se borran. ¿Seguro?`)) return
     E = nuevo(); guardar(); $('inicio-error').textContent = ''; arrancar()
     for (const c of [...miniaturas.keys()]) soltarMiniatura(c)
@@ -1214,9 +1454,29 @@
     if (v) cambiarObsFreezer(v, t.dataset.serie, t.value)
   })
   $('fz-camara').addEventListener('change', e => fotoElegida(e.target.files?.[0]))
+  // Auditorías (rr-v14)
+  $('au-camara').addEventListener('change', e => fotoAuditoriaElegida(e.target.files?.[0]))
+  $('form-auditoria').addEventListener('submit', guardarAuditoriaNueva)
+  $('au-buscar').addEventListener('input', pintarListaClientes)
+  $('au-clientes').addEventListener('click', e => { const b = e.target.closest('[data-cli]'); if (b) elegirClienteAud(+b.dataset.cli) })
+  $('auditoria').addEventListener('click', e => {
+    const b = e.target.closest('[data-au]'); if (!b) return
+    const a = auditoriaAbierta(), acc = b.dataset.au
+    if (acc === 'nueva') return abrirAuditoria()
+    if (!a) return
+    if (acc === 'foto') pedirFotoAuditoria(a)
+    else if (acc === 'delfoto') quitarFotoAuditoria(a, b.dataset.fid)
+    else if (acc === 'til') tildarAuditoria(a, b.dataset.k, b.dataset.v)
+    else if (acc === 'salida') salidaAuditoria(a)
+    else if (acc === 'cancelar') cancelarAuditoria(a)
+  })
+  $('auditoria').addEventListener('input', e => {
+    const t = e.target.closest('[data-auobs]'), a = auditoriaAbierta()
+    if (t && a) cambiarObsAuditoria(a, t.value)
+  })
   $('btn-menu').addEventListener('click', () => {
     const r = E.ruta, n = E.registros.length
-    $('menu-info').textContent = `${r.repositor.nombre} · ${r.visitas.length} visitas en la ruta · ${n} registros, ${E.jornadas.length} jornadas y ${E.freezers.length} limpiezas de freezers en el teléfono${E.ultimo_envio ? ' · último envío ' + E.ultimo_envio.slice(0, 16).replace('T', ' ') : ''} · versión ${VERSION_APP}`
+    $('menu-info').textContent = `${r.repositor.nombre} · ${r.visitas.length} visitas en la ruta · ${n} registros, ${E.jornadas.length} jornadas y ${E.freezers.length} limpiezas de freezers${E.auditorias.length ? ` y ${E.auditorias.length} auditorías` : ''} en el teléfono${E.ultimo_envio ? ' · último envío ' + E.ultimo_envio.slice(0, 16).replace('T', ' ') : ''} · versión ${VERSION_APP}`
     $('d-menu').showModal()
   })
   // Guardar copia: no cuenta como envío (no marca nada ni borra fotos)
@@ -1224,14 +1484,14 @@
     let p
     try { p = await armarArchivo() } catch (e) { return avisar(`⚠️ No se pudo armar el archivo (${e?.name || 'error'}).`, 8000) }
     if (p.vacio) return avisar('No hay nada para guardar.')
-    descargar(p.archivo); avisar('💾 Copia guardada en Descargas.' + avisoFaltan(p.faltan), p.faltan.length ? 12000 : 3500)
+    descargar(p.archivo); avisar('💾 Copia guardada en Descargas.' + avisoFaltan(p.faltan, p.faltanAud), p.faltan.length || p.faltanAud.length ? 12000 : 3500)
   })
   // Lo mismo que se hace solo al confirmar un envío (enviadosViejos); queda por si alguien quiere limpiar sin enviar
   $('btn-borrar-env').addEventListener('click', () => {
     // También las jornadas abiertas de días anteriores ya enviadas (si cambiaron después de enviarse, enviado es null y se quedan)
     const v = enviadosViejos()
-    if (!v.registros.length && !v.jornadas.length && !v.freezers.length) return avisar('No hay registros enviados de días anteriores.')
-    if (!confirm(`¿Borrar del teléfono ${v.registros.length} registros${v.jornadas.length ? `, ${v.jornadas.length} jornadas` : ''}${v.freezers.length ? ` y ${v.freezers.length} limpiezas de freezers` : ''} ya enviados? Hacelo solo si la oficina te confirmó que los recibió.`)) return
+    if (!v.registros.length && !v.jornadas.length && !v.freezers.length && !v.auditorias.length) return avisar('No hay registros enviados de días anteriores.')
+    if (!confirm(`¿Borrar del teléfono ${v.registros.length} registros${v.jornadas.length ? `, ${v.jornadas.length} jornadas` : ''}${v.freezers.length ? `, ${v.freezers.length} limpiezas de freezers` : ''}${v.auditorias.length ? `, ${v.auditorias.length} auditorías` : ''} ya enviados? Hacelo solo si la oficina te confirmó que los recibió.`)) return
     const claves = quitarViejos(v); guardar(); $('d-menu').close(); pintar(); avisar('🗑️ Borrados.')
     for (const c of claves) soltarMiniatura(c)
     fotosBorrar(claves).catch(() => {})
