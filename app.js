@@ -9,10 +9,11 @@
  * (no en localStorage) y se borran del teléfono cuando el envío se confirma.
  * Auditorías (rr-v14, solo la supervisión: E.auditorias): entrada en un cliente, contador, fotos opcionales (también en IndexedDB),
  * 6 tildes Sí/No/No aplica, observación y salida. Solo se registra. Van en la clave "auditorias" del mismo archivo.
+ * rr-v16: cada auditoría guarda el GPS de la entrada y de la salida (gps_entrada / gps_salida, como las visitas; no bloquea).
  */
 (() => {
   'use strict'
-  const VERSION_APP = 'rr-v15'   // igual que VERSION en sw.js
+  const VERSION_APP = 'rr-v16'   // igual que VERSION en sw.js
   const CLAVE = 'rr-estado-v1'
   const DIAS = ['', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb']
   const DIAS_LARGO = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado']
@@ -747,6 +748,25 @@
   const fotoAuditoria = a => JSON.stringify({ ...a, enviado: null, enviada_antes: null })
   /** Cualquier cambio: nueva versión (generado) y queda para enviar */
   const tocarAuditoria = a => { a.generado = isoLocal(); a.enviado = null }
+  /** Ubicación del negocio de la auditoría (de la ruta, si la trae) para medir la distancia como en las visitas */
+  const negocioAud = a => E.ruta?.visitas?.find(v => v.cliente === a.cliente && v.lat != null) || null
+  /** Texto del GPS de la auditoría (mismo que las visitas). Abierta: la entrada (o "buscando"); cerrada y resumido: entrada y salida */
+  function textoGpsAud(a, resumen = false) {
+    const n = negocioAud(a)
+    if (resumen) return [a.gps_entrada && `Entrada ${textoGps(a.gps_entrada, n)}`, a.gps_salida && `Salida ${textoGps(a.gps_salida, n)}`].filter(Boolean).join(' · ')
+    return textoGps(a.gps_entrada, n) || '📍 Buscando ubicación…'
+  }
+  /** Toma el GPS sin bloquear y lo guarda en la auditoría (campo = 'gps_entrada' | 'gps_salida'). La hora ya está guardada.
+   *  Si mientras buscaba la auditoría se canceló, o ese GPS ya se guardó, no se pisa nada. Actualiza solo el renglón del GPS
+   *  (no repinta todo: no le saca el foco a la observación que se esté escribiendo). */
+  async function guardarGpsAud(a, campo) {
+    const g = await tomarGps()
+    if (!E.auditorias.includes(a) || a[campo]) return
+    a[campo] = g; tocarAuditoria(a); guardar()
+    const el = document.querySelector(`[data-au-gps="${a.id}"]`)
+    if (el && campo === 'gps_entrada') el.textContent = textoGpsAud(a)
+    if (campo === 'gps_salida') pintar()   // ya está cerrada: no hay nada que escribir
+  }
   /** Repositores de la ruta de supervisión (con id) y clientes (con los repositores de cada uno) */
   function datosAuditoria() {
     const reps = new Map(), clientes = new Map(), dow = new Date().getDay()
@@ -783,6 +803,7 @@
           <h3>${esc(a.cliente_nombre || `Cliente ${a.cliente}`)}</h3>
           <div class="linea"><span>👤 ${esc(a.repositor_nombre)} · entrada ${a.fecha !== h ? fechaCorta(a.fecha) + ' ' : ''}${hora(a.entrada)}</span><span class="etiqueta">En el cliente</span></div>
           <div class="reloj" data-desde="${esc(a.entrada)}">${textoHoras(minAuditoria(a))}</div>
+          <div class="gps" data-au-gps="${esc(a.id)}">${textoGpsAud(a)}</div>
           <div class="au-fotos">${fotos}</div>
           <button type="button" class="btn btn-sec" data-au="foto"${a.fotos.length >= AU_MAX_FOTOS ? ' disabled' : ''}>📷 Sacar foto (${a.fotos.length}/${AU_MAX_FOTOS})</button>
           ${tildes}
@@ -796,7 +817,7 @@
         </article>`
     }
     const cerradas = E.auditorias.filter(x => x.salida && x.fecha === h).sort((x, y) => x.entrada.localeCompare(y.entrada))
-      .map(x => `<div class="au-cerrada${x.enviado ? ' enviada' : ''}"><span>${hora(x.entrada)}–${hora(x.salida)} · ${esc(x.cliente_nombre || x.cliente)}</span><span class="tenue">${esc(x.repositor_nombre)} · ${textoHoras(minAuditoria(x))}${x.enviado ? ' · ✅ enviada' : ''}</span></div>`).join('')
+      .map(x => `<div class="au-cerrada${x.enviado ? ' enviada' : ''}"><span>${hora(x.entrada)}–${hora(x.salida)} · ${esc(x.cliente_nombre || x.cliente)}</span><span class="tenue">${esc(x.repositor_nombre)} · ${textoHoras(minAuditoria(x))}${x.enviado ? ' · ✅ enviada' : ''}</span>${x.gps_entrada || x.gps_salida ? `<span class="gps">${esc(textoGpsAud(x, true))}</span>` : ''}</div>`).join('')
     z.innerHTML = `<div class="jornada au-zona"><h2><span>🔍 Auditorías</span></h2>
         <div class="au-resumen" data-aud-resumen>${textoResumenAud()}</div>${cuerpo}${cerradas}</div>`
     cargarMiniaturas().catch(() => {})
@@ -835,13 +856,16 @@
     if (!repId || !reps.has(repId)) return void (err.textContent = 'Elegí el repositor auditado.')
     if (auditoriaAbierta()) { $('d-auditoria').close(); return avisar('Ya tenés una auditoría abierta.') }
     const ahora = isoLocal()
-    E.auditorias.push({
+    const a = {
       id: `${E.ruta.repositor.id}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`,
       cliente: c.cliente, cliente_nombre: c.nombre, repositor_id: repId, repositor_nombre: reps.get(repId),
-      fecha: ahora.slice(0, 10), entrada: ahora, salida: null, tildes: {}, observacion: '', generado: ahora, fotos: [], enviado: null
-    })
+      fecha: ahora.slice(0, 10), entrada: ahora, salida: null, gps_entrada: null, gps_salida: null,
+      tildes: {}, observacion: '', generado: ahora, fotos: [], enviado: null
+    }
+    E.auditorias.push(a)
     guardar(); $('d-auditoria').close(); pintar()
     avisar(`▶️ Entrada ${hora(ahora)} en ${c.nombre}`)
+    guardarGpsAud(a, 'gps_entrada')   // la hora ya quedó guardada; el GPS llega después y no bloquea
   }
   function salidaAuditoria(a) {
     if (a.salida) return
@@ -852,6 +876,7 @@
     a.salida = ahora < a.entrada ? a.entrada : ahora   // el reloj del teléfono pudo atrasarse: nunca antes de la entrada
     tocarAuditoria(a); guardar(); pintar()
     avisar(`⏹️ Salida ${hora(a.salida)} · ${textoHoras(minAuditoria(a))} en ${a.cliente_nombre}`)
+    guardarGpsAud(a, 'gps_salida')
   }
   function cancelarAuditoria(a) {
     if (a.enviada_antes) return avisar('Esta auditoría ya se envió (abierta): no se puede cancelar. Marcá la salida.', 6000)
@@ -938,7 +963,7 @@
       incl.push([a, fotoAuditoria(a), viajan, error, fallan, descartar])
       lista.push({
         id: a.id, cliente: a.cliente, cliente_nombre: a.cliente_nombre, repositor_id: a.repositor_id, fecha: a.fecha,
-        entrada: a.entrada, salida: a.salida || null, tildes: { ...a.tildes }, observacion: a.observacion || '', generado: a.generado, fotos
+        entrada: a.entrada, salida: a.salida || null, gps_entrada: a.gps_entrada || null, gps_salida: a.gps_salida || null, tildes: { ...a.tildes }, observacion: a.observacion || '', generado: a.generado, fotos
       })
     }
     return { lista, incl, faltan }

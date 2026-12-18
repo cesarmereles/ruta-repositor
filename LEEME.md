@@ -55,6 +55,9 @@ y se manda a la oficina como archivo por WhatsApp. En GitHub va **solo el códig
     (compartir dice "ok" pero no se subió), el siguiente la vuelve a traer y la oficina cuenta como repetida la que ya tiene. Las ya enviadas llevan sus fotos como `enviada`
     (sin bytes). Tope de 100 por archivo: primero las pendientes, después las más recientes. El contador "Enviar a la oficina (N)" sigue contando solo lo pendiente de verdad.
     "Borrar lo ya enviado" y el borrado de fotos enviadas no cambian. Los celulares de supervisión hay que actualizarlos a `rr-v15`.
+  - **rr-v16:** GPS de la auditoría: al marcar la entrada y la salida se guarda la hora primero y el GPS después (`gps_entrada` / `gps_salida`: `{lat, lng, precision}` o `{error}`;
+    nunca bloquea, si falla se registra igual con el motivo). Se muestra como en las visitas ("📍 a N m del negocio ⚠️" si pasa de 300 m; "Buscando ubicación…" mientras tanto).
+    Si la auditoría se cancela mientras busca, no se guarda. Hay que actualizar los celulares de supervisión a `rr-v16` y la oficina necesita la migración 072.
   - Va en el archivo como `auditorias` (📲 y "Guardar copia"): (desde rr-v15, todas las del teléfono; antes solo las sin enviar o cambiadas), abiertas y cerradas, con `id`, `generado` y fotos `nueva` (base64) / `enviada`.
     Reenviar no duplica (el servidor es idempotente por `id`); al cerrar una ya enviada se reenvía con `salida` y `generado` nuevo. Solo se registra: sin horas exigidas ni avisos.
   - Foto ilegible o dañada: se reintenta en los próximos envíos (tope `FZ_MAX_FALLOS`, igual que freezers; 1 si es de un día anterior); después la auditoría se manda sin ella,
