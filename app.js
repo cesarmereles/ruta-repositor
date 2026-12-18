@@ -13,7 +13,7 @@
  */
 (() => {
   'use strict'
-  const VERSION_APP = 'rr-v17'   // igual que VERSION en sw.js
+  const VERSION_APP = 'rr-v18'   // igual que VERSION en sw.js
   const CLAVE = 'rr-estado-v1'
   const DIAS = ['', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb']
   const DIAS_LARGO = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado']
@@ -1420,6 +1420,8 @@
     }
     if (p.vacio) { avisar(curso ? 'Primero marcá la salida de la visita abierta.' : 'Todavía no hay nada para enviar.'); return }
     if (curso && !confirm(`La visita a ${curso.nombre} sigue abierta y no va en este envío. ¿Enviar lo demás?`)) return
+    const jHoy = jornadaDe(hoy())   // rr-v18: avisa si se manda con la jornada de hoy sin terminar (se puede enviar igual)
+    if (jHoy && !jHoy.fin && !confirm('Tu jornada de hoy sigue abierta: todavía no tocaste “Terminar jornada”. Si enviás ahora, la oficina la va a ver sin cerrar. ¿Enviar igual?')) return
     enviando = true; $('btn-enviar').disabled = true
     try {
       let compartir = !!(navigator.canShare && navigator.canShare({ files: [p.archivo] }))
