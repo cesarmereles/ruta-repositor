@@ -13,7 +13,7 @@
  */
 (() => {
   'use strict'
-  const VERSION_APP = 'rr-v16'   // igual que VERSION en sw.js
+  const VERSION_APP = 'rr-v17'   // igual que VERSION en sw.js
   const CLAVE = 'rr-estado-v1'
   const DIAS = ['', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb']
   const DIAS_LARGO = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado']
@@ -356,15 +356,19 @@
     if (j.fin) p.push(`⏹️ ${hora(j.fin)}`)
     return p.join(' · ')
   }
-  /** Por qué no se puede marcar la entrada a un cliente hoy ('' = se puede). La supervisión no marca visitas. */
-  function bloqueoEntrada() {
-    if (esSup()) return 'La supervisión registra solo su jornada: no marca visitas.'
+  /** Por qué no se puede trabajar en clientes hoy según el momento de la jornada ('' = en ruta, se puede). Mismos mensajes para visitas y auditorías. */
+  function bloqueoMomento() {
     return {
       sin: 'Empezá la jornada (arriba) para marcar entradas.',
       empresa: 'Marcá “🚗 Salgo a la ruta” (arriba) para marcar entradas.',
       corte: 'Estás en el corte del mediodía: marcá “↩️ Vuelvo del corte”.',
       terminada: 'Ya terminaste la jornada de hoy.'
     }[momentoJornada(jornadaDe(hoy()))] || ''
+  }
+  /** Por qué no se puede marcar la entrada a un cliente hoy ('' = se puede). La supervisión no marca visitas. */
+  function bloqueoEntrada() {
+    if (esSup()) return 'La supervisión registra solo su jornada: no marca visitas.'
+    return bloqueoMomento()
   }
   /** Jornadas de días anteriores que quedaron sin terminar y todavía no se enviaron (no se cargan horas a mano: se avisa
    *  en la oficina). Las ya enviadas no se avisan: la oficina ya las ve como "abierta" en el Control de horas. */
@@ -792,7 +796,8 @@
     const a = auditoriaAbierta(), h = hoy()
     let cuerpo
     if (!a) {
-      cuerpo = `<button type="button" class="btn btn-prim btn-grande" data-au="nueva">🔍 Nueva auditoría</button>`
+      const motivo = bloqueoMomento()   // rr-v17: sin salir a la ruta no se abre una auditoría
+      cuerpo = `<button type="button" class="btn btn-prim btn-grande" data-au="nueva">🔍 Nueva auditoría</button>${motivo ? `<p class="tenue">${esc(motivo)}</p>` : ''}`
     } else {
       const fotos = a.fotos.map(x => `<div class="au-foto">${x.enviada
         ? `<span class="fz-enviada">${x.descartada ? '⚠️ foto perdida' : `✅ enviada ${hora(x.hora)}`}</span>`
@@ -841,6 +846,8 @@
   function abrirAuditoria() {
     if (!esSup()) return
     if (auditoriaAbierta()) return avisar('Ya tenés una auditoría abierta: marcá su salida primero.')
+    const bloqueo = bloqueoMomento()   // rr-v17: solo con la jornada en ruta
+    if (bloqueo) return avisar(bloqueo, 5000)
     if (!datosAuditoria().reps.size) return avisar('La ruta no trae el ID de cada repositor. Pedile a la oficina que la genere de nuevo (Logicom App actualizada).', 8000)
     auCliente = null
     $('au-buscar').value = ''; $('au-error').textContent = ''; $('au-rep').innerHTML = ''
@@ -850,6 +857,8 @@
   function guardarAuditoriaNueva(ev) {
     if (ev.submitter?.value !== 'ok') return
     ev.preventDefault()
+    const bloqueo = bloqueoMomento()   // la jornada pudo cambiar con el diálogo abierto
+    if (bloqueo) { $('d-auditoria').close(); return avisar(bloqueo, 5000) }
     const err = $('au-error'), repId = +$('au-rep').value
     const { reps, clientes } = datosAuditoria(), c = clientes.find(x => x.cliente === auCliente)
     if (!c) return void (err.textContent = 'Elegí el cliente.')
@@ -1149,7 +1158,7 @@
     vcEditando = art
     const clientes = [...new Map(E.ruta.visitas.map(v => [v.cliente, v.nombre])).entries()].sort((a, b) => a[1].localeCompare(b[1]))
     $('vc-cliente').innerHTML = '<option value="">Elegí el cliente</option>' + clientes.map(([c, n]) => `<option value="${c}">${esc(n)}</option>`).join('')
-    $('vc-catalogo').innerHTML = (E.ruta.articulos || []).map(p => `<option value="${esc(p.descripcion)}">`).join('')
+    $('vc-catalogo').innerHTML = (E.ruta.articulos || []).map(p => `<option value="${esc(p.descripcion)}" label="${esc(p.codigo ?? '')}">${esc(p.codigo ?? '')}</option>`).join('')
     $('venc-titulo').textContent = art ? 'Actualizar producto' : 'Cargar producto'
     $('vc-cliente').value = String(art?.cliente ?? cliente ?? '')
     $('vc-cliente').disabled = !!art
@@ -1171,14 +1180,20 @@
     const k = etapaDe({ estado: 'activo', vence: v })
     $('vc-etapa').textContent = `${ETAPAS[k].titulo} · ${textoDias(diasPara(v))}. ${ETAPAS[k].accion}`
   }
+  /** Producto del catálogo por descripción o, si no coincide ninguna, por código (comparado como texto: conserva ceros iniciales). null = texto libre */
+  function buscarArticulo(txt, lista = E.ruta.articulos || []) {
+    const t = String(txt).trim().toUpperCase()
+    return lista.find(p => p.descripcion.toUpperCase() === t) ?? lista.find(p => p.codigo != null && String(p.codigo).trim().toUpperCase() === t) ?? null
+  }
   function guardarVenc(ev) {
     if (ev.submitter?.value !== 'ok') return
     ev.preventDefault()
     const err = $('vc-error'); err.textContent = ''
-    const cliente = +$('vc-cliente').value, desc = $('vc-producto').value.trim().toUpperCase()
+    const cliente = +$('vc-cliente').value, escrito = $('vc-producto').value.trim().toUpperCase()
     const cant = Number($('vc-cantidad').value), vence = $('vc-vence').value
     if (!cliente) return void (err.textContent = 'Elegí el cliente.')
-    if (!desc) return void (err.textContent = 'Escribí el producto.')
+    if (!escrito) return void (err.textContent = 'Escribí el producto.')
+    const prod = vcEditando ? null : buscarArticulo(escrito), desc = prod?.descripcion.toUpperCase() ?? escrito
     if (!Number.isInteger(cant) || cant < 0) return void (err.textContent = 'La cantidad tiene que ser un número entero.')
     if (!vence) return void (err.textContent = 'Poné la fecha de vencimiento.')
     const ahora = isoLocal(), nota = $('vc-nota').value.trim()
@@ -1187,7 +1202,6 @@
       a.historial.push({ fecha: ahora, cantidad: a.cantidad, vence: a.vence, estado: a.estado, nota: a.nota })
       Object.assign(a, { cantidad: cant, vence, estado: cant === 0 && $('vc-estado').value === 'activo' ? 'vendido' : $('vc-estado').value, nota, actualizado: ahora })
     } else {
-      const prod = (E.ruta.articulos || []).find(p => p.descripcion.toUpperCase() === desc)
       const repe = E.articulos.find(a => a.estado === 'activo' && a.cliente === cliente && a.descripcion === desc && a.vence === vence)
       if (repe) return void (err.textContent = 'Ese producto con esa fecha ya está cargado en este cliente: actualizalo desde la lista.')
       E.articulos.push({
@@ -1196,6 +1210,7 @@
         alta: ahora, actualizado: ahora, historial: [], enviado: null
       })
     }
+    $('vc-producto').value = desc   // muestra la descripción resuelta
     guardar(); $('d-venc').close(); pintar()
     avisar(vcEditando ? '✅ Producto actualizado.' : '✅ Producto cargado.')
   }
